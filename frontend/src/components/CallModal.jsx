@@ -1,0 +1,281 @@
+import { useEffect, useRef, useState } from "react";
+import {
+    PhoneIcon,
+    PhoneOffIcon,
+    VideoIcon,
+    MicIcon,
+    MicOffIcon,
+    VideoOffIcon,
+    LoaderIcon,
+    Volume2Icon,
+    MoreVerticalIcon,
+} from "lucide-react";
+import { useCallStore } from "../store/useCallStore";
+import { useChatStore } from "../store/useChatStore";
+import toast from "react-hot-toast";
+
+/**
+ * Global call overlay: incoming ring, outgoing ring, and the active call
+ * (audio or video) with mic/camera controls and hang-up.
+ */
+function CallModal() {
+    const {
+        call,
+        localStream,
+        remoteStream,
+        micEnabled,
+        cameraEnabled,
+        connectionState,
+        acceptCall,
+        rejectCall,
+        endCall,
+        toggleMic,
+        toggleCamera,
+        startScreenShare,
+        stopScreenShare,
+        screenSharing,
+        screenStream,
+    } = useCallStore();
+
+    const [minimized, setMinimized] = useState(false);
+    const [menuOpen, setMenuOpen] = useState(false);
+    const [audioOutput, setAudioOutput] = useState("");
+    const localVideoRef = useRef(null);
+    const remoteVideoRef = useRef(null);
+    const remoteAudioRef = useRef(null);
+
+    useEffect(() => {
+        if (localVideoRef.current && (screenStream || localStream)) {
+            localVideoRef.current.srcObject = screenStream || localStream;
+            localVideoRef.current.play?.().catch(() => {});
+        }
+    }, [localStream, screenStream, call?.status, minimized]);
+
+    useEffect(() => {
+        if (remoteVideoRef.current && remoteStream) {
+            remoteVideoRef.current.srcObject = remoteStream;
+            remoteVideoRef.current.play?.().catch(() => {});
+        }
+        if (remoteAudioRef.current && remoteStream) {
+            remoteAudioRef.current.srcObject = remoteStream;
+            remoteAudioRef.current.play?.().catch(() => {});
+            if (audioOutput && remoteAudioRef.current.setSinkId) {
+                remoteAudioRef.current.setSinkId(audioOutput).catch((error) => {
+                    console.error("Could not restore audio output:", error);
+                    toast.error("Could not restore audio output.");
+                });
+            }
+        }
+    }, [remoteStream, call?.status, minimized, audioOutput]);
+
+    useEffect(() => {
+        if (call?.status !== "incoming") return;
+        const ringtone = new Audio("/sounds/notification.mp3");
+        ringtone.loop = true;
+        ringtone.play().catch((error) => {
+            console.warn("Incoming ringtone could not play:", error);
+            toast("Incoming call (browser blocked the ringtone)");
+        });
+        let notification;
+        if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+            try {
+                notification = new Notification(`Incoming call from ${call.peerName}`);
+            } catch (error) {
+                console.warn("Desktop call notification failed:", error);
+            }
+        }
+        return () => { ringtone.pause(); notification?.close(); };
+    }, [call?.status, call?.peerName]);
+
+    useEffect(() => {
+        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); }
+    }, [call]);
+
+    const selectAudioOutput = async () => {
+        if (!navigator.mediaDevices?.selectAudioOutput || !remoteAudioRef.current?.setSinkId) {
+            toast.error("Audio output selection is not supported here. Use your device's audio settings.");
+            return;
+        }
+        try {
+            const device = await navigator.mediaDevices.selectAudioOutput();
+            await remoteAudioRef.current.setSinkId(device.deviceId);
+            setAudioOutput(device.deviceId);
+        } catch (error) {
+            console.error("Could not select audio output:", error);
+            toast.error("Could not change audio output.");
+        }
+    };
+
+    if (!call) return null;
+
+    if (minimized) {
+        return (
+            <div className="fixed top-3 right-3 z-[100] bg-slate-800 border border-slate-600 rounded-xl p-3 shadow-xl flex items-center gap-3">
+                <audio ref={remoteAudioRef} autoPlay />
+                <span className="text-sm text-slate-100">Call with {call.peerName}</span>
+                <button onClick={() => setMinimized(false)} className="text-cyan-400 text-sm">Return to call</button>
+                <button onClick={endCall} className="text-red-400" title="Hang up"><PhoneOffIcon className="size-5" /></button>
+            </div>
+        );
+    }
+
+    const isVideoCall = call.callType === "video";
+    const isIncoming = call.status === "incoming";
+    const isOutgoingRing = call.status === "ringing";
+    const isActive = call.status === "active" || call.status === "connecting";
+    const avatar = call.peerPic || "/avatar.png";
+
+    const statusText = isIncoming
+        ? `Incoming ${isVideoCall ? "video" : "voice"} call`
+        : isOutgoingRing
+            ? "Ringing…"
+            : connectionState === "connected" || call.status === "active"
+                ? "Connected"
+                : "Connecting…";
+
+    return (
+        <div className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex flex-col items-center justify-between p-6 pt-safe pb-safe">
+            {/* Video surfaces (active video call) */}
+            {isActive && isVideoCall && (
+                <>
+                    <video
+                        ref={remoteVideoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="absolute inset-0 w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-slate-950/50" />
+                </>
+            )}
+            {isActive && remoteStream && (
+                <audio ref={remoteAudioRef} autoPlay />
+            )}
+
+            {isActive && (
+                <div className="absolute top-5 right-5 z-20">
+                    <button onClick={() => setMenuOpen(!menuOpen)} title="More call options" className="p-2 rounded-full bg-slate-800 text-white"><MoreVerticalIcon /></button>
+                    {menuOpen && (
+                        <div className="absolute right-0 mt-2 w-44 rounded-lg bg-slate-800 border border-slate-700 p-2 text-sm text-white shadow-xl">
+                            <button onClick={() => {
+                                const chat = useChatStore.getState();
+                                if (chat.selectedUser?._id !== call.peerId) {
+                                    const peer = [...chat.allContacts, ...chat.chats].find((user) => user._id === call.peerId);
+                                    chat.setSelectedUser(peer || { _id: call.peerId, fullName: call.peerName, profilePic: call.peerPic });
+                                }
+                                setMenuOpen(false);
+                                setMinimized(true);
+                            }} className="block w-full text-left px-2 py-2 hover:bg-slate-700">Open chat</button>
+                            {isVideoCall && <button onClick={() => { setMenuOpen(false); screenSharing ? stopScreenShare() : startScreenShare(); }} className="block w-full text-left px-2 py-2 hover:bg-slate-700">{screenSharing ? "Stop screen sharing" : "Share screen"}</button>}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* Header / peer identity */}
+            <div className="relative z-10 flex flex-col items-center mt-10">
+                {(!isActive || !isVideoCall) && (
+                    <div className="avatar online mb-4">
+                        <div className="size-28 md:size-32 rounded-full overflow-hidden ring-4 ring-cyan-500/40 shadow-[0_0_40px_rgba(6,182,212,0.25)]">
+                            <img src={avatar} alt={call.peerName} className="size-full object-cover" />
+                        </div>
+                    </div>
+                )}
+                <h2 className="text-slate-100 text-2xl font-semibold">{call.peerName}</h2>
+                <p className="text-slate-300 text-sm mt-1 flex items-center gap-2">
+                    {!isActive && <LoaderIcon className="size-4 animate-spin" />}
+                    {statusText}
+                </p>
+            </div>
+
+            {/* Local preview (video calls) */}
+            {isVideoCall && localStream && (
+                <div className="absolute bottom-28 right-4 z-10 w-28 h-40 md:w-36 md:h-48 rounded-2xl overflow-hidden border border-slate-600/60 shadow-2xl bg-slate-900">
+                    <video
+                        ref={localVideoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className={`size-full object-cover ${cameraEnabled || screenSharing ? "" : "opacity-30"}`}
+                    />
+                    {!cameraEnabled && !screenSharing && (
+                        <div className="absolute inset-0 flex items-center justify-center">
+                            <VideoOffIcon className="size-6 text-slate-300" />
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* Controls */}
+            <div className="relative z-10 w-full max-w-md">
+                {isIncoming ? (
+                    <div className="flex items-center justify-center gap-10">
+                        <button
+                            onClick={rejectCall}
+                            className="flex flex-col items-center gap-2 text-slate-200"
+                        >
+                            <span className="p-4 rounded-full bg-red-600 hover:bg-red-500 transition-colors">
+                                <PhoneOffIcon className="size-7" />
+                            </span>
+                            <span className="text-xs">Decline</span>
+                        </button>
+                        <button
+                            onClick={acceptCall}
+                            className="flex flex-col items-center gap-2 text-slate-200"
+                        >
+                            <span className="p-4 rounded-full bg-emerald-600 hover:bg-emerald-500 transition-colors animate-pulse">
+                                {isVideoCall ? <VideoIcon className="size-7" /> : <PhoneIcon className="size-7" />}
+                            </span>
+                            <span className="text-xs">Accept</span>
+                        </button>
+                    </div>
+                ) : (
+                    <div className="flex items-center justify-center gap-6">
+                        {isActive && (
+                            <>
+                                <button
+                                    onClick={selectAudioOutput}
+                                    title="Choose speaker or Bluetooth output"
+                                    className="p-4 rounded-full bg-slate-700/80 hover:bg-slate-600 text-slate-100"
+                                >
+                                    <Volume2Icon className="size-6" />
+                                </button>
+                                <button
+                                    onClick={toggleMic}
+                                    title={micEnabled ? "Mute microphone" : "Unmute microphone"}
+                                    className={`p-4 rounded-full transition-colors ${micEnabled
+                                            ? "bg-slate-700/80 hover:bg-slate-600 text-slate-100"
+                                            : "bg-slate-200 text-slate-900"
+                                        }`}
+                                >
+                                    {micEnabled ? <MicIcon className="size-6" /> : <MicOffIcon className="size-6" />}
+                                </button>
+                                {isVideoCall && (
+                                    <button
+                                        onClick={toggleCamera}
+                                        title={cameraEnabled ? "Turn camera off" : "Turn camera on"}
+                                        className={`p-4 rounded-full transition-colors ${cameraEnabled
+                                                ? "bg-slate-700/80 hover:bg-slate-600 text-slate-100"
+                                                : "bg-slate-200 text-slate-900"
+                                            }`}
+                                    >
+                                        {cameraEnabled ? <VideoIcon className="size-6" /> : <VideoOffIcon className="size-6" />}
+                                    </button>
+                                )}
+                            </>
+                        )}
+                        <button
+                            onClick={endCall}
+                            title={isOutgoingRing ? "Cancel call" : "Hang up"}
+                            className="p-4 rounded-full bg-red-600 hover:bg-red-500 transition-colors text-white"
+                        >
+                            <PhoneOffIcon className="size-7" />
+                        </button>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
+
+export default CallModal;

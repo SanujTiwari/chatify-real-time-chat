@@ -11,12 +11,17 @@ export const axiosInstance = axios.create({
 axiosInstance.interceptors.response.use(
   (response) => response,
   (error) => {
-    console.error("API Error:", {
-      message: error.message,
-      status: error.response?.status,
-      data: error.response?.data,
-      url: error.config?.url,
-    });
+    const status = error.response?.status;
+    // 401 is an expected response for logged-out users (e.g. /auth/check);
+    // logging it as an error creates noisy, misleading console output.
+    if (status !== 401) {
+      console.error("API Error:", {
+        message: error.message,
+        status,
+        data: error.response?.data,
+        url: error.config?.url,
+      });
+    }
     return Promise.reject(error);
   }
 );

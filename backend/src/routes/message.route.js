@@ -4,6 +4,10 @@ import {
   getChatPartners,
   getMessagesByUserId,
   sendMessage,
+  toggleReaction,
+  getChatSettings,
+  updateChatSettings,
+  deleteMessage,
 } from "../controllers/message.controller.js";
 import { protectRoute } from "../middleware/auth.middleware.js";
 import { arcjetProtection } from "../middleware/arcjet.middleware.js";
@@ -16,7 +20,11 @@ router.use(arcjetProtection, protectRoute);
 
 router.get("/contacts", getAllContacts);
 router.get("/chats", getChatPartners);
+router.get("/settings/:id", getChatSettings);
+router.put("/settings/:id", updateChatSettings);
+router.delete("/message/:id", deleteMessage);
 router.get("/:id", getMessagesByUserId);
 router.post("/send/:id", sendMessage);
+router.post("/react/:id", toggleReaction);
 
 export default router;

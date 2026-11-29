@@ -1,6 +1,8 @@
 node_modules
 .env
 .env.*
+# Keep the example/template files tracked (they contain no secrets)
+!.env.example
 dist
 build
 .DS_Store

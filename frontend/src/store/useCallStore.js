@@ -1,0 +1,465 @@
+import { create } from "zustand";
+import toast from "react-hot-toast";
+import { useAuthStore } from "./useAuthStore";
+
+/* ── WebRTC helpers (module-scoped: not reactive state) ─────────────── */
+const ICE_SERVERS = (() => {
+  const servers = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+  ];
+  // Optional TURN relay — required for many mobile/carrier NATs. Configure
+  // with VITE_TURN_URL / VITE_TURN_USERNAME / VITE_TURN_CREDENTIAL.
+  if (import.meta.env.VITE_TURN_URL) {
+    servers.push({
+      urls: import.meta.env.VITE_TURN_URL,
+      username: import.meta.env.VITE_TURN_USERNAME,
+      credential: import.meta.env.VITE_TURN_CREDENTIAL,
+    });
+  }
+  return servers;
+})();
+
+const RING_TIMEOUT_MS = 45000;
+
+let peerConnection = null;
+let pendingCandidates = [];
+let ringTimeout = null;
+let boundSocket = null;
+let displayStream = null;
+
+const generateCallId = () => {
+  try {
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  } catch {
+    /* insecure context — fall through */
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
+
+const stopStream = (stream) => {
+  stream?.getTracks?.().forEach((track) => track.stop());
+};
+
+// getUserMedia is only available in a secure context (HTTPS or localhost).
+// Check that first so the user gets an actionable message instead of the
+// browser's generic "mediaDevices is undefined".
+const mediaSupport = () => {
+  if (typeof window !== "undefined" && window.isSecureContext === false) {
+    return { ok: false, reason: "insecure" };
+  }
+  if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+    return { ok: false, reason: "unsupported" };
+  }
+  return { ok: true };
+};
+
+const mediaSupportMessage = (reason) =>
+  reason === "insecure"
+    ? "Calls need a secure context. On a phone, open the app over HTTPS (see README: HTTPS for phone calls) instead of http://<LAN-IP>."
+    : "This browser does not support audio/video calls.";
+
+// Turn a getUserMedia rejection into a clear, permission-focused message.
+const describeMediaError = (err) => {
+  switch (err?.name) {
+    case "NotAllowedError":
+    case "SecurityError":
+      return "Microphone/camera permission denied. Allow access in your browser settings, then try again.";
+    case "NotFoundError":
+    case "OverconstrainedError":
+      return "No microphone or camera was found on this device.";
+    case "NotReadableError":
+      return "Your microphone/camera is already in use by another app.";
+    default:
+      return "Could not access microphone/camera.";
+  }
+};
+
+export const useCallStore = create((set, get) => ({
+  // call: null | { callId, peerId, peerName, peerPic, callType, status, direction }
+  //   status: "ringing" | "incoming" | "connecting" | "active"
+  call: null,
+  localStream: null,
+  remoteStream: null,
+  micEnabled: true,
+  cameraEnabled: true,
+  screenSharing: false,
+  screenStream: null,
+  connectionState: "new",
+
+  /* ── signaling listeners (bound once per socket instance) ───────── */
+  initCallListeners: () => {
+    const socket = useAuthStore.getState().socket;
+    if (!socket || socket === boundSocket) return;
+    boundSocket = socket;
+
+    socket.on(
+      "call:incoming",
+      ({ callId, callType, from, fromName, fromPic }) => {
+        if (get().call) {
+          // Already in a call on this device — tell the caller we're busy.
+          socket.emit("call:reject", { to: from, callId });
+          return;
+        }
+        set({
+          call: {
+            callId,
+            peerId: from,
+            peerName: fromName,
+            peerPic: fromPic,
+            callType,
+            status: "incoming",
+            direction: "incoming",
+          },
+          micEnabled: true,
+          cameraEnabled: callType === "video",
+          connectionState: "new",
+        });
+      }
+    );
+
+    socket.on("call:accepted", async ({ callId }) => {
+      const { call } = get();
+      if (!call || call.callId !== callId || call.direction !== "outgoing") return;
+      set({ call: { ...call, status: "connecting" } });
+      await get().sendOffer();
+    });
+
+    socket.on("call:rejected", ({ callId }) => {
+      if (get().call?.callId !== callId) return;
+      toast.error("Call declined");
+      get().cleanupCall();
+    });
+
+    socket.on("call:busy", () => {
+      toast.error("User is already in a call");
+      get().cleanupCall();
+    });
+
+    socket.on("call:unavailable", () => {
+      toast.error("User is offline");
+      get().cleanupCall();
+    });
+
+    socket.on("call:ended", ({ callId, reason }) => {
+      if (get().call?.callId !== callId) return;
+      if (reason !== "hangup") toast(reason === "disconnected" ? "Call disconnected" : "Call ended");
+      get().cleanupCall();
+    });
+
+    socket.on("call:signal", async ({ callId, from, data }) => {
+      const { call } = get();
+      if (!call || call.callId !== callId || !peerConnection) return;
+      const pc = peerConnection;
+      try {
+        if (data?.sdp) {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          // Flush ICE candidates that arrived before the description
+          for (const candidate of pendingCandidates) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(candidate));
+            } catch (err) {
+              console.warn("addIceCandidate failed:", err);
+            }
+          }
+          pendingCandidates = [];
+
+          // Callee answers an offer from the caller
+          if (data.sdp.type === "offer") {
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            socket.emit("call:signal", {
+              to: from,
+              callId,
+              data: { sdp: pc.localDescription },
+            });
+          }
+        } else if (data?.candidate) {
+          if (pc.remoteDescription?.type) {
+            await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+          } else {
+            pendingCandidates.push(data.candidate);
+          }
+        }
+      } catch (err) {
+        console.error("Error handling call signal:", err);
+      }
+    });
+  },
+
+  /* ── caller ─────────────────────────────────────────────────────── */
+  startCall: async (callType, peer) => {
+    const socket = useAuthStore.getState().socket;
+    if (!socket?.connected) return toast.error("Not connected to server");
+    if (get().call) return toast.error("You are already in a call");
+    const support = mediaSupport();
+    if (!support.ok) {
+      return toast.error(mediaSupportMessage(support.reason));
+    }
+
+    const callId = generateCallId();
+    try {
+      const localStream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: callType === "video",
+      });
+
+      set({
+        call: {
+          callId,
+          peerId: peer._id,
+          peerName: peer.fullName,
+          peerPic: peer.profilePic,
+          callType,
+          status: "ringing",
+          direction: "outgoing",
+        },
+        localStream,
+        remoteStream: null,
+        micEnabled: true,
+        cameraEnabled: callType === "video",
+        connectionState: "new",
+      });
+
+      createPeerConnection(callId, peer._id, set, get);
+      localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream));
+
+      socket.emit("call:invite", { to: peer._id, callId, callType });
+
+      ringTimeout = setTimeout(() => {
+        const current = get().call;
+        if (current?.callId === callId && current.status === "ringing") {
+          socket.emit("call:end", { to: peer._id, callId, reason: "timeout" });
+          toast.error("No answer");
+          get().cleanupCall();
+        }
+      }, RING_TIMEOUT_MS);
+    } catch (err) {
+      console.error("startCall failed:", err);
+      toast.error(describeMediaError(err));
+      get().cleanupCall();
+    }
+  },
+
+  /* ── callee ─────────────────────────────────────────────────────── */
+  acceptCall: async () => {
+    const { call } = get();
+    const socket = useAuthStore.getState().socket;
+    if (!call || !socket) return;
+    const support = mediaSupport();
+    if (!support.ok) {
+      toast.error(mediaSupportMessage(support.reason));
+      get().rejectCall();
+      return;
+    }
+
+    try {
+      const localStream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: call.callType === "video",
+      });
+
+      set({
+        localStream,
+        remoteStream: null,
+        micEnabled: true,
+        cameraEnabled: call.callType === "video",
+        call: { ...call, status: "connecting" },
+        connectionState: "new",
+      });
+
+      createPeerConnection(call.callId, call.peerId, set, get);
+      localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream));
+
+      socket.emit("call:accept", { to: call.peerId, callId: call.callId });
+    } catch (err) {
+      console.error("acceptCall failed:", err);
+      toast.error(describeMediaError(err));
+      get().rejectCall();
+    }
+  },
+
+  rejectCall: () => {
+    const { call } = get();
+    const socket = useAuthStore.getState().socket;
+    if (call && socket) {
+      socket.emit("call:reject", { to: call.peerId, callId: call.callId });
+    }
+    get().cleanupCall();
+  },
+
+  endCall: () => {
+    const { call } = get();
+    const socket = useAuthStore.getState().socket;
+    if (call && socket) {
+      socket.emit("call:end", { to: call.peerId, callId: call.callId, reason: "hangup" });
+    }
+    get().cleanupCall();
+  },
+
+  sendOffer: async () => {
+    const { call } = get();
+    const socket = useAuthStore.getState().socket;
+    if (!call || !peerConnection || !socket) return;
+    try {
+      const offer = await peerConnection.createOffer();
+      await peerConnection.setLocalDescription(offer);
+      socket.emit("call:signal", {
+        to: call.peerId,
+        callId: call.callId,
+        data: { sdp: peerConnection.localDescription },
+      });
+    } catch (err) {
+      console.error("sendOffer failed:", err);
+      get().endCall();
+    }
+  },
+
+  toggleMic: () => {
+    const { localStream, micEnabled } = get();
+    localStream?.getAudioTracks().forEach((track) => {
+      track.enabled = !micEnabled;
+    });
+    set({ micEnabled: !micEnabled });
+  },
+
+  toggleCamera: () => {
+    const { localStream, cameraEnabled } = get();
+    localStream?.getVideoTracks().forEach((track) => {
+      track.enabled = !cameraEnabled;
+    });
+    set({ cameraEnabled: !cameraEnabled });
+  },
+
+  startScreenShare: async () => {
+    const { call } = get();
+    if (!call || call.callType !== "video" || !peerConnection || !navigator.mediaDevices?.getDisplayMedia) {
+      return toast.error("Screen sharing requires a supported browser and a video call.");
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      if (get().call?.callId !== call.callId || !peerConnection) {
+        stopStream(stream);
+        return;
+      }
+      const track = stream.getVideoTracks()[0];
+      const sender = peerConnection.getSenders().find((item) => item.track?.kind === "video");
+      if (!track || !sender) {
+        stopStream(stream);
+        return toast.error("Could not share the screen in this call.");
+      }
+      await sender.replaceTrack(track);
+      if (get().call?.callId !== call.callId) {
+        stopStream(stream);
+        return;
+      }
+      displayStream = stream;
+      track.onended = () => get().stopScreenShare();
+      set({ screenSharing: true, screenStream: stream });
+    } catch (error) {
+      stopStream(stream);
+      console.error("Screen sharing failed:", error);
+      toast.error("Could not share the screen.");
+    }
+  },
+
+  stopScreenShare: async () => {
+    const stream = displayStream;
+    displayStream = null;
+    if (!stream) return;
+    const screenTrack = stream.getVideoTracks()[0];
+    if (screenTrack) screenTrack.onended = null;
+    try {
+      const sender = peerConnection?.getSenders().find((item) => item.track === screenTrack);
+      if (sender) await sender.replaceTrack(get().localStream?.getVideoTracks()[0] || null);
+    } catch (error) {
+      console.error("Could not restore camera:", error);
+      toast.error("Could not restore the camera.");
+    } finally {
+      stopStream(stream);
+      set({ screenSharing: false, screenStream: null });
+    }
+  },
+
+  cleanupCall: () => {
+    if (ringTimeout) {
+      clearTimeout(ringTimeout);
+      ringTimeout = null;
+    }
+    stopStream(get().localStream);
+    stopStream(get().remoteStream);
+    if (displayStream) {
+      displayStream.getVideoTracks().forEach((track) => { track.onended = null; });
+      stopStream(displayStream);
+      displayStream = null;
+    }
+    if (peerConnection) {
+      peerConnection.onicecandidate = null;
+      peerConnection.ontrack = null;
+      peerConnection.onconnectionstatechange = null;
+      peerConnection.close();
+      peerConnection = null;
+    }
+    pendingCandidates = [];
+    set({
+      call: null,
+      localStream: null,
+      remoteStream: null,
+      micEnabled: true,
+      cameraEnabled: true,
+      screenSharing: false,
+      screenStream: null,
+      connectionState: "new",
+    });
+  },
+}));
+
+/* ── peer connection factory ────────────────────────────────────────── */
+function createPeerConnection(callId, peerId, set, get) {
+  if (peerConnection) {
+    peerConnection.close();
+    peerConnection = null;
+  }
+  pendingCandidates = [];
+
+  const socket = useAuthStore.getState().socket;
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+
+  pc.onicecandidate = (event) => {
+    if (event.candidate && socket) {
+      socket.emit("call:signal", {
+        to: peerId,
+        callId,
+        data: { candidate: event.candidate },
+      });
+    }
+  };
+
+  pc.ontrack = (event) => {
+    if (event.streams?.[0]) set({ remoteStream: event.streams[0] });
+  };
+
+  pc.onconnectionstatechange = () => {
+    const state = pc.connectionState;
+    set({ connectionState: state });
+    const { call } = get();
+    if (!call) return;
+    if (state === "connected") {
+      if (ringTimeout) {
+        clearTimeout(ringTimeout);
+        ringTimeout = null;
+      }
+      set({ call: { ...get().call, status: "active" } });
+    } else if (state === "failed") {
+      toast.error("Call connection failed");
+      get().endCall();
+    }
+  };
+
+  peerConnection = pc;
+}

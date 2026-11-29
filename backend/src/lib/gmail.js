@@ -5,6 +5,6 @@ export const transporter = nodemailer.createTransport({
     service: "gmail",
     auth: {
         user: ENV.GMAIL_USER,
-        pass: ENV.GMAIL_APP_PASSWORD,
+        pass: ENV.GMAIL_APP_PASSWORD?.replace(/\s/g, ""),
     },
 });

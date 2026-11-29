@@ -5,22 +5,30 @@ import SignUpPage from "./pages/SignUpPage";
 import VerifyOTP from "./pages/VerifyOTP";
 import ProfilePage from "./pages/ProfilePage";
 import { useAuthStore } from "./store/useAuthStore";
+import { useCallStore } from "./store/useCallStore";
 import { useEffect } from "react";
 import PageLoader from "./components/PageLoader";
+import CallModal from "./components/CallModal";
 
 import { Toaster } from "react-hot-toast";
 
 function App() {
-  const { checkAuth, isCheckingAuth, authUser } = useAuthStore();
+  const { checkAuth, isCheckingAuth, authUser, socket } = useAuthStore();
+  const initCallListeners = useCallStore((s) => s.initCallListeners);
 
   useEffect(() => {
     checkAuth();
   }, [checkAuth]);
 
+  // Bind call signaling listeners whenever a (new) socket exists.
+  useEffect(() => {
+    if (socket) initCallListeners();
+  }, [socket, initCallListeners]);
+
   if (isCheckingAuth) return <PageLoader />;
 
   return (
-    <div className="min-h-screen bg-slate-900 relative flex items-center justify-center p-4 overflow-y-auto">
+    <div className="min-h-dvh-safe bg-slate-900 relative flex items-center justify-center md:p-4 p-0 overflow-y-auto overflow-x-hidden w-full">
       {/* DECORATORS - GRID BG & GLOW SHAPES */}
       <div className="absolute inset-0 bg-[linear-gradient(to_right,#4f4f4f2e_1px,transparent_1px),linear-gradient(to_bottom,#4f4f4f2e_1px,transparent_1px)] bg-[size:14px_24px]" />
       <div className="absolute top-0 -left-4 size-96 bg-pink-500 opacity-20 blur-[100px]" />
@@ -35,6 +43,7 @@ function App() {
       </Routes>
 
       <Toaster />
+      <CallModal />
     </div>
   );
 }

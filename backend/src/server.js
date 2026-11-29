@@ -12,6 +12,7 @@ import session from "express-session"
 
 import authRoutes from "./routes/auth.route.js"
 import messageRoutes from "./routes/message.route.js"
+import friendRoutes from "./routes/friend.route.js"
 import "./lib/googleAuth.js"
 import { connectDB } from "./lib/db.js"
 import { ENV } from "./lib/env.js"
@@ -20,7 +21,7 @@ import { generateToken } from "./lib/utils.js"
 
 const __dirname = path.resolve()
 
-const PORT = ENV.PORT || 3000
+const PORT = ENV.PORT || 3001
 
 app.use(express.json({ limit: "5mb" }))
 
@@ -30,20 +31,12 @@ app.use((req, res, next) => {
   next();
 });
 
-// Sanitize CLIENT_URL (remove trailing slash)
-const clientUrl = ENV.CLIENT_URL?.endsWith("/") ? ENV.CLIENT_URL.slice(0, -1) : ENV.CLIENT_URL;
+// Sanitized CLIENT_URL is handled centrally in lib/cors.js
+import { corsOriginCallback } from "./lib/cors.js"
 
 app.use(
   cors({
-    origin: (origin, callback) => {
-      // Allow if origin is the configured CLIENT_URL, localhost, or if there's no origin (like server-to-server)
-      if (!origin || origin === clientUrl || origin.includes("localhost") || origin.includes("vercel.app")) {
-        callback(null, true);
-      } else {
-        console.error("CORS Blocked for origin:", origin);
-        callback(new Error("Not allowed by CORS"));
-      }
-    },
+    origin: corsOriginCallback,
     credentials: true,
   })
 )
@@ -76,6 +69,7 @@ app.get(
 
 app.use("/api/auth", authRoutes)
 app.use("/api/messages", messageRoutes)
+app.use("/api/friends", friendRoutes)
 
 if (ENV.NODE_ENV === "production") {
   app.use(express.static(path.join(__dirname, "../frontend/dist")))

@@ -24,12 +24,12 @@ function LoginPage() {
   };
 
   return (
-    <div className="w-full h-full flex items-center justify-center p-4 bg-slate-900 overflow-y-auto">
-      <div className="relative w-full max-w-6xl md:h-[800px] min-h-[600px] h-auto my-8">
+    <div className="w-full min-h-dvh-safe flex items-center justify-center p-4 bg-slate-900">
+      <div className="relative w-full max-w-6xl md:h-[800px] h-auto my-8">
         <BorderAnimatedContainer>
           <div className="w-full flex flex-col md:flex-row">
-            {/* FORM CLOUMN - LEFT SIDE */}
-            <div className="md:w-1/2 p-8 flex items-center justify-center md:border-r border-slate-600/30">
+            {/* FORM COLMUMN - LEFT SIDE */}
+            <div className="md:w-1/2 p-6 sm:p-8 flex items-center justify-center md:border-r border-slate-600/30">
               <div className="w-full max-w-md">
                 {/* HEADING TEXT */}
                 <div className="text-center mb-8">
@@ -108,7 +108,7 @@ function LoginPage() {
                       googleLogin(credentialResponse.credential);
                     }}
                     onError={() => {
-                      console.log("Login Failed");
+                      toast.error("Google sign-in failed. Check that this site is an authorized origin.");
                     }}
                     theme="filled_blue"
                     shape="pill"

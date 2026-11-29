@@ -1,21 +1,24 @@
 import { useState } from "react";
-import { XIcon, ChevronLeftIcon } from "lucide-react";
+import { XIcon, ChevronLeftIcon, PhoneIcon, VideoIcon } from "lucide-react";
 import { useChatStore } from "../store/useChatStore";
 import { useAuthStore } from "../store/useAuthStore";
+import { useCallStore } from "../store/useCallStore";
 import UserProfileModal from "./UserProfileModal";
 import ThemePicker from "./ThemePicker";
 
 function ChatHeader() {
-  const { selectedUser, setSelectedUser, chatTheme, setChatTheme } = useChatStore();
+  const { selectedUser, setSelectedUser, chatTheme, updateChatSettings, typingUsers } = useChatStore();
   const { onlineUsers } = useAuthStore();
+  const { startCall } = useCallStore();
   const isOnline = onlineUsers.includes(selectedUser._id);
+  const isTyping = typingUsers[selectedUser._id];
 
   const [showProfile, setShowProfile] = useState(false);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
 
   return (
     <>
-      <div className="flex justify-between items-center bg-slate-800/50 border-b border-slate-700/50 max-h-[84px] p-4 md:p-6 flex-1">
+      <div className="flex justify-between items-center bg-slate-800/50 border-b border-slate-700/50 shrink-0 p-4 md:p-6">
         <div className="flex items-center space-x-3">
           {/* BACK BUTTON — mobile */}
           <button
@@ -43,19 +46,42 @@ function ChatHeader() {
               <h3 className="text-slate-200 font-medium text-sm md:text-base group-hover:text-cyan-300 transition-colors">
                 {selectedUser.fullName}
               </h3>
-              <p className="text-slate-400 text-xs md:text-sm">{isOnline ? "Online" : "Offline"}</p>
+              {isTyping ? (
+                <p className="text-emerald-400 text-xs md:text-sm italic animate-pulse font-medium">typing...</p>
+              ) : (
+                <p className="text-slate-400 text-xs md:text-sm">{isOnline ? "Online" : "Offline"}</p>
+              )}
             </div>
           </button>
         </div>
 
         {/* Right side controls */}
         <div className="flex items-center gap-1">
+          {/* Voice call */}
+          <button
+            onClick={() => startCall("audio", selectedUser)}
+            title="Voice call"
+            className="p-2 rounded-full text-slate-400 hover:text-emerald-400 hover:bg-slate-700/50 transition-all"
+          >
+            <PhoneIcon className="size-5" />
+          </button>
+
+          {/* Video call */}
+          <button
+            onClick={() => startCall("video", selectedUser)}
+            title="Video call"
+            className="p-2 rounded-full text-slate-400 hover:text-cyan-400 hover:bg-slate-700/50 transition-all"
+          >
+            <VideoIcon className="size-5" />
+          </button>
+
           {/* Theme Picker */}
           <ThemePicker
             open={themePickerOpen}
             onToggle={() => setThemePickerOpen((o) => !o)}
             currentTheme={chatTheme}
-            onSelect={setChatTheme}
+            onSelect={(theme) => updateChatSettings({ theme })}
+            onWallpaper={(wallpaper) => updateChatSettings({ wallpaper })}
           />
 
           {/* Close chat */}

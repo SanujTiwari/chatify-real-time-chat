@@ -11,6 +11,14 @@ const userSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    username: {
+      type: String,
+      lowercase: true,
+      trim: true,
+      unique: true,
+      sparse: true,
+      match: /^[a-z0-9_]{3,30}$/,
+    },
     password: {
       type: String,
       minlength: 6,

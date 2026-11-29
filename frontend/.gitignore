@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Local HTTPS dev certificates (generated with mkcert — never commit)
+certs/
+*.pem
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

@@ -20,7 +20,8 @@ export function createOTPEmailTemplate(otp) {
       <p>Thank you for signing up for Chatify! Please use the following One-Time Password (OTP) to verify your email address. This code will expire in 5 minutes.</p>
       
       <div style="background-color: #f8f9fa; padding: 25px; border-radius: 10px; margin: 25px 0; border-left: 4px solid #36D1DC; text-align: center;">
-        <h1 style="font-size: 48px; letter-spacing: 10px; margin: 0; color: #333;">${otp}</h1>
+        <p style="font-size: 24px; letter-spacing: 2px; margin: 0; color: #333; font-weight: bold;">${otp}</p>
+        <p style="font-size: 13px; margin: 8px 0 0; color: #555;">Select and copy this code, then paste it into Chatify.</p>
       </div>
       
       <p style="margin-bottom: 5px;">If you didn't request this code, you can safely ignore this email.</p>

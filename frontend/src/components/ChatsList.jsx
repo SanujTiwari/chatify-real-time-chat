@@ -4,7 +4,7 @@ import UsersLoadingSkeleton from "./UsersLoadingSkeleton";
 import NoChatsFound from "./NoChatsFound";
 import { useAuthStore } from "../store/useAuthStore";
 
-function ChatsList() {
+function ChatsList({ searchQuery = "" }) {
   const { getMyChatPartners, chats, isUsersLoading, setSelectedUser } = useChatStore();
   const { onlineUsers } = useAuthStore();
 
@@ -15,9 +15,21 @@ function ChatsList() {
   if (isUsersLoading) return <UsersLoadingSkeleton />;
   if (chats.length === 0) return <NoChatsFound />;
 
+  const filteredChats = chats.filter((chat) =>
+    chat.fullName.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  if (filteredChats.length === 0) {
+    return (
+      <div className="text-center py-8 text-slate-500 text-sm">
+        No chats match "{searchQuery}"
+      </div>
+    );
+  }
+
   return (
     <>
-      {chats.map((chat) => (
+      {filteredChats.map((chat) => (
         <div
           key={chat._id}
           className="bg-cyan-500/10 p-4 rounded-lg cursor-pointer hover:bg-cyan-500/20 transition-colors"

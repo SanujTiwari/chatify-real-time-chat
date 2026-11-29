@@ -1,12 +1,54 @@
+import mongoose from "mongoose";
 import cloudinary from "../lib/cloudinary.js";
-import { getReceiverSocketId, io } from "../lib/socket.js";
+import { io } from "../lib/socket.js";
 import Message from "../models/Message.js";
 import User from "../models/User.js";
+import Friendship, { areFriends, friendPair } from "../models/Friendship.js";
+import ChatSettings from "../models/ChatSettings.js";
+
+// Fields of a user document that are safe to send to other clients.
+const PUBLIC_USER_FIELDS = "fullName username email profilePic bio createdAt";
+
+const isValidId = (id) => mongoose.isValidObjectId(id);
+
+// Ids of every user the logged-in user has exchanged messages with.
+const getChatPartnerIds = async (loggedInUserId) => {
+  const messages = await Message.find({
+    $or: [{ senderId: loggedInUserId }, { receiverId: loggedInUserId }],
+    hiddenFor: { $ne: loggedInUserId },
+  }).select("senderId receiverId");
+
+  return [
+    ...new Set(
+      messages.map((msg) =>
+        msg.senderId.toString() === loggedInUserId.toString()
+          ? msg.receiverId.toString()
+          : msg.senderId.toString()
+      )
+    ),
+  ];
+};
 
 export const getAllContacts = async (req, res) => {
   try {
     const loggedInUserId = req.user._id;
-    const filteredUsers = await User.find({ _id: { $ne: loggedInUserId } }).select("-password");
+
+    const friendships = await Friendship.find({
+      status: "accepted",
+      $or: [{ requester: loggedInUserId }, { recipient: loggedInUserId }],
+    });
+    const friendIds = friendships.map((f) =>
+      String(f.requester) === String(loggedInUserId) ? f.recipient : f.requester
+    );
+    const filteredUsers = await User.find({ _id: { $in: friendIds } }).select(
+      PUBLIC_USER_FIELDS
+    );
+
+    if (process.env.NODE_ENV !== "production") {
+      console.log(
+        `[contacts] user ${loggedInUserId} -> ${filteredUsers.length} contact(s)`
+      );
+    }
 
     res.status(200).json(filteredUsers);
   } catch (error) {
@@ -20,11 +62,19 @@ export const getMessagesByUserId = async (req, res) => {
     const myId = req.user._id;
     const { id: userToChatId } = req.params;
 
+    if (!isValidId(userToChatId)) {
+      return res.status(400).json({ message: "Invalid user id." });
+    }
+    if (!await areFriends(myId, userToChatId)) {
+      return res.status(403).json({ message: "Accept a friend request before chatting." });
+    }
+
     const messages = await Message.find({
       $or: [
         { senderId: myId, receiverId: userToChatId },
         { senderId: userToChatId, receiverId: myId },
       ],
+      hiddenFor: { $ne: myId },
     });
 
     res.status(200).json(messages);
@@ -34,17 +84,103 @@ export const getMessagesByUserId = async (req, res) => {
   }
 };
 
+export const getChatSettings = async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) return res.status(400).json({ message: "Invalid user id." });
+  try {
+    if (!await areFriends(req.user._id, id)) return res.status(403).json({ message: "Only friends can access chat settings." });
+    const settings = await ChatSettings.findOne({ pair: friendPair(req.user._id, id) });
+    res.json({ theme: settings?.theme || "cyan", wallpaper: settings?.wallpaper || "" });
+  } catch (error) {
+    console.error("Could not load chat settings:", error);
+    res.status(500).json({ message: "Could not load chat settings." });
+  }
+};
+
+export const updateChatSettings = async (req, res) => {
+  const { id } = req.params;
+  const { theme, wallpaper } = req.body;
+  if (!isValidId(id)) return res.status(400).json({ message: "Invalid user id." });
+  if (theme === undefined && wallpaper === undefined) return res.status(400).json({ message: "Nothing to update." });
+  if (theme !== undefined && !["cyan", "rose", "violet", "emerald", "amber", "sky"].includes(theme)) {
+    return res.status(400).json({ message: "Invalid theme." });
+  }
+  if (wallpaper !== undefined && (typeof wallpaper !== "string" ||
+      (wallpaper !== "" && !/^data:image\/(png|jpeg|webp);base64,/.test(wallpaper)))) {
+    return res.status(400).json({ message: "Choose a PNG, JPEG or WebP wallpaper." });
+  }
+  try {
+    if (!await areFriends(req.user._id, id)) return res.status(403).json({ message: "Only friends can change chat settings." });
+    const update = {};
+    if (theme !== undefined) update.theme = theme;
+    if (wallpaper !== undefined) {
+      update.wallpaper = wallpaper ? (await cloudinary.uploader.upload(wallpaper, { resource_type: "image" })).secure_url : "";
+    }
+    const settings = await ChatSettings.findOneAndUpdate(
+      { pair: friendPair(req.user._id, id) }, { $set: update },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    );
+    const payload = { peerId: String(req.user._id), theme: settings.theme, wallpaper: settings.wallpaper };
+    io.to(String(id)).emit("chatSettings", payload);
+    io.to(String(req.user._id)).emit("chatSettings", { ...payload, peerId: id });
+    res.json({ theme: settings.theme, wallpaper: settings.wallpaper });
+  } catch (error) {
+    console.error("Could not update chat settings:", error);
+    res.status(500).json({ message: "Could not update chat settings." });
+  }
+};
+
+export const deleteMessage = async (req, res) => {
+  const { id } = req.params;
+  const { scope } = req.body;
+  if (!isValidId(id) || !["me", "everyone"].includes(scope)) {
+    return res.status(400).json({ message: "Invalid message or deletion scope." });
+  }
+  try {
+    const message = await Message.findById(id);
+    if (!message) return res.status(404).json({ message: "Message not found." });
+    const userId = String(req.user._id);
+    const senderId = String(message.senderId);
+    const receiverId = String(message.receiverId);
+    if (![senderId, receiverId].includes(userId) || !await areFriends(senderId, receiverId)) {
+      return res.status(403).json({ message: "Not authorized to delete this message." });
+    }
+    if (scope === "everyone" && userId !== senderId) {
+      return res.status(403).json({ message: "Only the sender can delete for everyone." });
+    }
+    const result = scope === "everyone"
+      ? await Message.deleteOne({ _id: id, senderId: req.user._id })
+      : await Message.updateOne({ _id: id }, { $addToSet: { hiddenFor: req.user._id } });
+    if (!(scope === "everyone" ? result.deletedCount : result.matchedCount)) {
+      return res.status(404).json({ message: "Message not found." });
+    }
+    const payload = { messageId: String(message._id) };
+    io.to(userId).emit("messageDeleted", payload);
+    if (scope === "everyone") io.to(receiverId).emit("messageDeleted", payload);
+    res.json({ message: "Message deleted." });
+  } catch (error) {
+    console.error("Could not delete message:", error);
+    res.status(500).json({ message: "Could not delete message." });
+  }
+};
+
 export const sendMessage = async (req, res) => {
   try {
     const { text, image } = req.body;
     const { id: receiverId } = req.params;
     const senderId = req.user._id;
 
+    if (!isValidId(receiverId)) {
+      return res.status(400).json({ message: "Invalid receiver id." });
+    }
     if (!text && !image) {
       return res.status(400).json({ message: "Text or image is required." });
     }
     if (senderId.equals(receiverId)) {
       return res.status(400).json({ message: "Cannot send messages to yourself." });
+    }
+    if (!await areFriends(senderId, receiverId)) {
+      return res.status(403).json({ message: "Accept a friend request before chatting." });
     }
     const receiverExists = await User.exists({ _id: receiverId });
     if (!receiverExists) {
@@ -67,10 +203,11 @@ export const sendMessage = async (req, res) => {
 
     await newMessage.save();
 
-    const receiverSocketId = getReceiverSocketId(receiverId);
-    if (receiverSocketId) {
-      io.to(receiverSocketId).emit("newMessage", newMessage);
-    }
+    // Deliver to EVERY device of the receiver… and of the sender too, so a
+    // person's other tabs/devices stay in sync (the sending device itself
+    // ignores the echo because it already shows the message).
+    io.to(String(receiverId)).emit("newMessage", newMessage);
+    io.to(String(senderId)).emit("newMessage", newMessage);
 
     res.status(201).json(newMessage);
   } catch (error) {
@@ -83,26 +220,85 @@ export const getChatPartners = async (req, res) => {
   try {
     const loggedInUserId = req.user._id;
 
-    // find all the messages where the logged-in user is either sender or receiver
-    const messages = await Message.find({
-      $or: [{ senderId: loggedInUserId }, { receiverId: loggedInUserId }],
+    const chatPartnerIds = await getChatPartnerIds(loggedInUserId);
+    if (chatPartnerIds.length === 0) return res.status(200).json([]);
+
+    const friendships = await Friendship.find({
+      status: "accepted",
+      $or: [{ requester: loggedInUserId }, { recipient: loggedInUserId }],
     });
+    const friendIds = new Set(friendships.map((f) =>
+      String(f.requester) === String(loggedInUserId) ? String(f.recipient) : String(f.requester)
+    ));
+    const chatPartners = await User.find({ _id: { $in: chatPartnerIds.filter((id) => friendIds.has(id)) } }).select(
+      PUBLIC_USER_FIELDS
+    );
 
-    const chatPartnerIds = [
-      ...new Set(
-        messages.map((msg) =>
-          msg.senderId.toString() === loggedInUserId.toString()
-            ? msg.receiverId.toString()
-            : msg.senderId.toString()
-        )
-      ),
-    ];
-
-    const chatPartners = await User.find({ _id: { $in: chatPartnerIds } }).select("-password");
+    if (process.env.NODE_ENV !== "production") {
+      console.log(
+        `[chats] user ${loggedInUserId} -> ${chatPartners.length} conversation partner(s)`
+      );
+    }
 
     res.status(200).json(chatPartners);
   } catch (error) {
     console.error("Error in getChatPartners: ", error.message);
+    res.status(500).json({ error: "Internal server error" });
+  }
+};
+
+export const toggleReaction = async (req, res) => {
+  try {
+    const { id: messageId } = req.params;
+    const { emoji } = req.body;
+    const userId = req.user._id;
+
+    if (!isValidId(messageId)) {
+      return res.status(400).json({ message: "Invalid message id." });
+    }
+    if (!emoji) {
+      return res.status(400).json({ message: "Emoji is required." });
+    }
+
+    const message = await Message.findById(messageId);
+    if (!message) {
+      return res.status(404).json({ message: "Message not found." });
+    }
+    if (![String(message.senderId), String(message.receiverId)].includes(String(userId)) ||
+        !await areFriends(message.senderId, message.receiverId)) {
+      return res.status(403).json({ message: "Not authorized to react to this message." });
+    }
+
+    // Find if this user already reacted to the message
+    const existingReactionIndex = message.reactions.findIndex(
+      (r) => r.userId.toString() === userId.toString()
+    );
+
+    if (existingReactionIndex > -1) {
+      const existingReaction = message.reactions[existingReactionIndex];
+      if (existingReaction.emoji === emoji) {
+        // Toggle off if they clicked the exact same emoji
+        message.reactions.splice(existingReactionIndex, 1);
+      } else {
+        // Update to new emoji if they clicked a different one
+        message.reactions[existingReactionIndex].emoji = emoji;
+      }
+    } else {
+      // Add new reaction
+      message.reactions.push({ userId, emoji });
+    }
+
+    await message.save();
+
+    // Broadcast the reaction to every device of both participants
+    const responseData = { messageId, reactions: message.reactions };
+
+    io.to(String(message.senderId)).emit("messageReaction", responseData);
+    io.to(String(message.receiverId)).emit("messageReaction", responseData);
+
+    res.status(200).json(message.reactions);
+  } catch (error) {
+    console.error("Error in toggleReaction controller: ", error.message);
     res.status(500).json({ error: "Internal server error" });
   }
 };

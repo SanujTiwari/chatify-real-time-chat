@@ -1,13 +1,6 @@
 import { PaletteIcon } from "lucide-react";
-
-export const THEMES = [
-    { id: "cyan", label: "Ocean", from: "from-cyan-600", to: "to-cyan-500", preview: "#0891b2" },
-    { id: "rose", label: "Rose", from: "from-rose-600", to: "to-rose-500", preview: "#e11d48" },
-    { id: "violet", label: "Violet", from: "from-violet-600", to: "to-violet-500", preview: "#7c3aed" },
-    { id: "emerald", label: "Forest", from: "from-emerald-600", to: "to-emerald-500", preview: "#059669" },
-    { id: "amber", label: "Amber", from: "from-amber-600", to: "to-amber-500", preview: "#d97706" },
-    { id: "sky", label: "Sky", from: "from-sky-600", to: "to-sky-500", preview: "#0284c7" },
-];
+import { THEMES } from "./chatThemes";
+import toast from "react-hot-toast";
 
 /**
  * ThemePicker — a small popover with colour swatches.
@@ -17,7 +10,20 @@ export const THEMES = [
  *  - currentTheme: string  — the active theme id
  *  - onSelect: (themeId) => void
  */
-function ThemePicker({ open, onToggle, currentTheme, onSelect }) {
+function ThemePicker({ open, onToggle, currentTheme, onSelect, onWallpaper }) {
+    const uploadWallpaper = (event) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file) return;
+        if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 3 * 1024 * 1024) {
+            toast.error("Choose a PNG, JPEG or WebP under 3 MB");
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => onWallpaper(reader.result);
+        reader.onerror = () => toast.error("Could not read wallpaper");
+        reader.readAsDataURL(file);
+    };
     return (
         <div className="relative">
             <button
@@ -60,6 +66,11 @@ function ThemePicker({ open, onToggle, currentTheme, onSelect }) {
                                 </button>
                             ))}
                         </div>
+                        <label className="block mt-4 text-sm text-cyan-400 cursor-pointer">
+                            Upload shared wallpaper
+                            <input type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadWallpaper} className="hidden" />
+                        </label>
+                        <button onClick={() => onWallpaper("")} className="mt-2 text-sm text-slate-300">Remove wallpaper</button>
                     </div>
 
                     <style>{`

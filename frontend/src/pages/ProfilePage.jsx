@@ -15,6 +15,8 @@ function ProfilePage() {
     const [isEditingBio, setIsEditingBio] = useState(false);
     const [fullName, setFullName] = useState(authUser?.fullName || "");
     const [bio, setBio] = useState(authUser?.bio || "");
+    const [username, setUsername] = useState(authUser?.username || "");
+    const [isEditingUsername, setIsEditingUsername] = useState(false);
     const [isUpdating, setIsUpdating] = useState(false);
 
     const fileInputRef = useRef(null);
@@ -56,10 +58,17 @@ function ProfilePage() {
         setIsUpdating(false);
     };
 
+    const handleUsernameSave = async () => {
+        setIsUpdating(true);
+        const saved = await updateProfile({ username });
+        if (saved) setIsEditingUsername(false);
+        setIsUpdating(false);
+    };
+
     const currentProfilePic = selectedImg || authUser?.profilePic || "/avatar.png";
 
     return (
-        <div className="min-h-screen bg-slate-900 relative flex items-center justify-center p-4">
+        <div className="min-h-dvh-safe bg-slate-900 relative flex items-center justify-center p-4">
             {/* Background decorators */}
             <div className="absolute inset-0 bg-[linear-gradient(to_right,#4f4f4f2e_1px,transparent_1px),linear-gradient(to_bottom,#4f4f4f2e_1px,transparent_1px)] bg-[size:14px_24px]" />
             <div className="absolute top-0 -left-4 size-96 bg-pink-500 opacity-20 blur-[100px]" />
@@ -146,6 +155,27 @@ function ProfilePage() {
                                     className="p-2 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-cyan-400/10 transition-all disabled:opacity-50"
                                 >
                                     {isEditingName ? <CheckIcon className="size-4 text-cyan-400" /> : <PencilIcon className="size-4" />}
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="bg-slate-700/30 rounded-xl p-4 border border-slate-700/50">
+                            <div className="flex items-center gap-3">
+                                <UserIcon className="size-4 text-cyan-400" />
+                                <div className="flex-1 min-w-0">
+                                    <p className="text-xs text-slate-500 mb-1">Unique username</p>
+                                    {isEditingUsername ? (
+                                        <input value={username} onChange={(e) => setUsername(e.target.value)}
+                                            maxLength={30} placeholder="letters, numbers, underscores"
+                                            className="w-full bg-slate-800 border border-cyan-500/40 rounded-lg px-3 py-1.5 text-slate-100 text-sm" />
+                                    ) : (
+                                        <p className="text-slate-200 text-sm">{authUser?.username ? `@${authUser.username}` : "Set a username"}</p>
+                                    )}
+                                </div>
+                                <button onClick={() => isEditingUsername ? handleUsernameSave() : setIsEditingUsername(true)}
+                                    disabled={isUpdating} title={isEditingUsername ? "Save username" : "Edit username"}
+                                    className="p-2 text-slate-400 hover:text-cyan-400">
+                                    {isEditingUsername ? <CheckIcon className="size-4" /> : <PencilIcon className="size-4" />}
                                 </button>
                             </div>
                         </div>

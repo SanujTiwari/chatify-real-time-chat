@@ -28,7 +28,16 @@ export const signup = async (req, res) => {
     }
 
     const user = await User.findOne({ email });
-    if (user) return res.status(400).json({ message: "Email already exists" });
+    if (user) {
+      if (!user.isVerified) {
+        return res.status(409).json({
+          message: "Email not verified. Request a new code to continue.",
+          code: "EMAIL_NOT_VERIFIED",
+          email: user.email,
+        });
+      }
+      return res.status(400).json({ message: "Email already exists" });
+    }
 
     // 123456 => $dnjasdkasj_?dmsakmk
     const salt = await bcrypt.genSalt(10);
@@ -52,6 +61,11 @@ export const signup = async (req, res) => {
         await sendOTPEmail(newUser.email, otp);
       } catch (error) {
         console.error("Failed to send OTP email:", error);
+        return res.status(503).json({
+          message: "Account created, but the verification email could not be sent. Please retry.",
+          code: "OTP_DELIVERY_FAILED",
+          email: newUser.email,
+        });
       }
 
       res.status(201).json({
@@ -97,6 +111,7 @@ export const login = async (req, res) => {
       _id: user._id,
       fullName: user.fullName,
       email: user.email,
+      username: user.username,
       profilePic: user.profilePic,
     });
   } catch (error) {
@@ -112,9 +127,9 @@ export const logout = (_, res) => {
 
 export const updateProfile = async (req, res) => {
   try {
-    const { profilePic, fullName, bio } = req.body;
+    const { profilePic, fullName, bio, username } = req.body;
 
-    if (!profilePic && !fullName && bio === undefined) {
+    if (!profilePic && !fullName && bio === undefined && username === undefined) {
       return res.status(400).json({ message: "Nothing to update" });
     }
 
@@ -134,14 +149,34 @@ export const updateProfile = async (req, res) => {
       updateData.bio = bio.trim().slice(0, 150);
     }
 
+    if (username !== undefined) {
+      if (typeof username !== "string" || !/^[a-z0-9_]{3,30}$/.test(username.trim().toLowerCase())) {
+        return res.status(400).json({ message: "Username must be 3-30 letters, numbers or underscores." });
+      }
+      updateData.username = username.trim().toLowerCase();
+    }
+
     const updatedUser = await User.findByIdAndUpdate(
       userId,
       updateData,
       { new: true }
     );
 
-    res.status(200).json(updatedUser);
+    // Never return the raw document: it would include password hash, OTP
+    // fields and other internals. Return only the client-facing profile.
+    res.status(200).json({
+      _id: updatedUser._id,
+      fullName: updatedUser.fullName,
+      email: updatedUser.email,
+      username: updatedUser.username,
+      profilePic: updatedUser.profilePic,
+      bio: updatedUser.bio,
+      createdAt: updatedUser.createdAt,
+    });
   } catch (error) {
+    if (error.code === 11000 && error.keyPattern?.username) {
+      return res.status(409).json({ message: "Username is already taken." });
+    }
     console.log("Error in update profile:", error);
     res.status(500).json({ message: "Internal server error" });
   }
@@ -150,14 +185,33 @@ export const updateProfile = async (req, res) => {
 export const googleLogin = async (req, res) => {
   const { credential } = req.body;
 
+  // The GIS credential must be the raw ID-token string. Guard against a
+  // missing/incorrectly-shaped value (e.g. the whole credentialResponse object)
+  // so it fails fast as a client error instead of a confusing 500.
+  if (!credential || typeof credential !== "string") {
+    return res.status(400).json({ message: "Google credential is required" });
+  }
+
+  let payload;
   try {
     const ticket = await client.verifyIdToken({
       idToken: credential,
       audience: ENV.GOOGLE_CLIENT_ID,
     });
+    payload = ticket.getPayload();
+  } catch (error) {
+    // Invalid / expired token, wrong audience, or malformed JWT. Log the real
+    // reason server-side but return 401 (unauthenticated), not 500.
+    console.error("Google token verification failed:", error.message);
+    return res.status(401).json({ message: "Invalid Google credential" });
+  }
 
-    const payload = ticket.getPayload();
+  try {
     const { sub, email, name, picture } = payload;
+
+    if (!email) {
+      return res.status(400).json({ message: "Google account has no email" });
+    }
 
     let user = await User.findOne({ email });
 
@@ -177,12 +231,6 @@ export const googleLogin = async (req, res) => {
         isVerified: true, // Auto-verify Google users
       });
       await user.save();
-
-      try {
-        await sendWelcomeEmail(user.email, user.fullName, ENV.CLIENT_URL);
-      } catch (error) {
-        console.error("Failed to send welcome email:", error);
-      }
     }
 
     generateToken(user._id, res);
@@ -191,6 +239,7 @@ export const googleLogin = async (req, res) => {
       _id: user._id,
       fullName: user.fullName,
       email: user.email,
+      username: user.username,
       profilePic: user.profilePic,
     });
   } catch (error) {
@@ -201,6 +250,10 @@ export const googleLogin = async (req, res) => {
 
 export const verifyOTP = async (req, res) => {
   const { email, otp } = req.body;
+
+  if (typeof otp !== "string" || !/^\d{6}$/.test(otp)) {
+    return res.status(400).json({ message: "Invalid OTP" });
+  }
 
   try {
     const user = await User.findOne({ email });
@@ -213,10 +266,11 @@ export const verifyOTP = async (req, res) => {
       return res.status(400).json({ message: "Invalid OTP" });
     }
 
-    if (user.otpExpires < Date.now()) {
+    if (!user.otpExpires || user.otpExpires <= Date.now()) {
       return res.status(400).json({ message: "OTP expired" });
     }
 
+    const wasVerified = user.isVerified;
     user.isVerified = true;
     user.otp = undefined;
     user.otpExpires = undefined;
@@ -228,14 +282,17 @@ export const verifyOTP = async (req, res) => {
       _id: user._id,
       fullName: user.fullName,
       email: user.email,
+      username: user.username,
       profilePic: user.profilePic,
       message: "Email verified successfully",
     });
 
-    try {
-      await sendWelcomeEmail(user.email, user.fullName, ENV.CLIENT_URL);
-    } catch (error) {
-      console.error("Failed to send welcome email:", error);
+    if (!wasVerified) {
+      try {
+        await sendWelcomeEmail(user.email, user.fullName, ENV.CLIENT_URL);
+      } catch (error) {
+        console.error("Failed to send welcome email:", error);
+      }
     }
   } catch (error) {
     console.error("Error in verifyOTP controller:", error);
@@ -264,7 +321,12 @@ export const resendOTP = async (req, res) => {
     user.otpExpires = otpExpires;
     await user.save();
 
-    await sendOTPEmail(user.email, otp);
+    try {
+      await sendOTPEmail(user.email, otp);
+    } catch (error) {
+      console.error("Failed to send verification OTP:", error);
+      return res.status(503).json({ message: "Could not send the verification email. Please try again later." });
+    }
 
     res.status(200).json({ message: "OTP resent successfully" });
   } catch (error) {
@@ -290,7 +352,12 @@ export const requestLoginOTP = async (req, res) => {
     user.otpExpires = otpExpires;
     await user.save();
 
-    await sendOTPEmail(user.email, otp);
+    try {
+      await sendOTPEmail(user.email, otp);
+    } catch (error) {
+      console.error("Failed to send login OTP:", error);
+      return res.status(503).json({ message: "Could not send the login email. Please try again later." });
+    }
 
     res.status(200).json({ message: "Login OTP sent successfully" });
   } catch (error) {
