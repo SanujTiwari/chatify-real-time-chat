@@ -9,6 +9,7 @@ import { useCallStore } from "./store/useCallStore";
 import { useEffect } from "react";
 import PageLoader from "./components/PageLoader";
 import CallModal from "./components/CallModal";
+import PushManager from "./components/PushManager";
 
 import { Toaster } from "react-hot-toast";
 
@@ -25,7 +26,7 @@ function App() {
     if (socket) initCallListeners();
   }, [socket, initCallListeners]);
 
-  if (isCheckingAuth) return <PageLoader />;
+  if (isCheckingAuth) return <><PageLoader /><PushManager /></>;
 
   return (
     <div className="min-h-dvh-safe bg-slate-900 relative flex items-center justify-center md:p-4 p-0 overflow-y-auto overflow-x-hidden w-full">
@@ -44,6 +45,7 @@ function App() {
 
       <Toaster />
       <CallModal />
+      <PushManager />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { axiosInstance } from "../lib/axios";
 import toast from "react-hot-toast";
 import { io } from "socket.io-client";
 import { BASE_URL } from "../config/api";
+import { removeDeviceSubscription, usePushStore } from "./usePushStore";
 
 export const useAuthStore = create((set, get) => ({
   authUser: null,
@@ -88,7 +89,14 @@ export const useAuthStore = create((set, get) => ({
 
   logout: async () => {
     try {
+      try {
+        await removeDeviceSubscription();
+      } catch (error) {
+        console.error("Could not remove notification subscription during logout:", error);
+        toast.error("Could not fully remove this device's notification subscription.");
+      }
       await axiosInstance.post("/auth/logout");
+      usePushStore.getState().reset();
       set({ authUser: null });
       toast.success("Logged out successfully");
       get().disconnectSocket();

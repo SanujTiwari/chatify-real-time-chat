@@ -10,6 +10,10 @@ const backendRequire = createRequire(new URL("../../backend/package.json", impor
 const jwt = backendRequire("jsonwebtoken");
 const { default: User } = await import("../../backend/src/models/User.js");
 const { default: Friendship } = await import("../../backend/src/models/Friendship.js");
+const { default: PushSubscription } = await import("../../backend/src/models/PushSubscription.js");
+const { default: NotificationPreference } = await import("../../backend/src/models/NotificationPreference.js");
+const { ENV } = await import("../../backend/src/lib/env.js");
+const webPush = backendRequire("web-push");
 const { io, server } = await import("../../backend/src/lib/socket.js");
 
 const alice = "64a000000000000000000001";
@@ -74,4 +78,41 @@ test("accepted calls use one device and ignore other devices' signaling", async 
   const ended = nextEvent(receiver, "call:ended");
   caller.emit("call:end", { to: bob, callId, reason: "hangup" });
   assert.equal((await ended).reason, "hangup");
+
+  const offline = nextEvent(caller, "getOnlineUsers");
+  receiver.disconnect();
+  otherDevice.disconnect();
+  await offline;
+  const oldVapid = [ENV.VAPID_PUBLIC_KEY, ENV.VAPID_PRIVATE_KEY, ENV.VAPID_SUBJECT];
+  t.after(() => { [ENV.VAPID_PUBLIC_KEY, ENV.VAPID_PRIVATE_KEY, ENV.VAPID_SUBJECT] = oldVapid; });
+  ENV.VAPID_PUBLIC_KEY = "test-public";
+  ENV.VAPID_PRIVATE_KEY = "test-private";
+  ENV.VAPID_SUBJECT = "mailto:test@example.test";
+  t.mock.method(NotificationPreference, "findOne", () => ({ lean: async () => ({ enabled: true, voiceCalls: true }) }));
+  t.mock.method(PushSubscription, "exists", async () => true);
+  t.mock.method(PushSubscription, "find", () => ({ lean: async () => [{ endpoint: "https://fcm.googleapis.com/fcm/send/test", keys: {} }] }));
+  let pushDelivered;
+  const pushed = new Promise((resolve) => { pushDelivered = resolve; });
+  t.mock.method(webPush, "sendNotification", async (_subscription, payload) => pushDelivered(JSON.parse(payload)));
+  const offlineCall = "22222222-2222-4222-8222-222222222222";
+  caller.emit("call:invite", { to: bob, callId: offlineCall, callType: "audio" });
+  assert.equal((await pushed).callId, offlineCall);
+  assert.equal(await caller.timeout(3000).emitWithAck("call:pending", { callId: offlineCall }), null);
+
+  const reopened = connect(url, {
+    extraHeaders: { Cookie: `jwt=${jwt.sign({ userId: bob }, process.env.JWT_SECRET)}` },
+    forceNew: true,
+    reconnection: false,
+  });
+  sockets.push(reopened);
+  await nextEvent(reopened, "connect");
+  const pending = await reopened.timeout(3000).emitWithAck("call:pending", { callId: offlineCall });
+  assert.equal(pending.from, alice);
+  assert.equal(pending.callType, "audio");
+  const acceptedAfterPush = nextEvent(caller, "call:accepted");
+  reopened.emit("call:accept", { to: alice, callId: offlineCall });
+  assert.equal((await acceptedAfterPush).callId, offlineCall);
+  const endedAfterPush = nextEvent(reopened, "call:ended");
+  caller.emit("call:end", { to: bob, callId: offlineCall, reason: "hangup" });
+  assert.equal((await endedAfterPush).reason, "hangup");
 });

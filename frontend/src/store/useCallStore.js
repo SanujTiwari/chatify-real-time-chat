@@ -110,6 +110,21 @@ export const useCallStore = create((set, get) => ({
   screenStream: null,
   connectionState: "new",
 
+  receiveIncoming: ({ callId, callType, from, fromName, fromPic }) => {
+    const current = get().call;
+    if (current) return current.callId === callId;
+    set({
+      call: {
+        callId, peerId: from, peerName: fromName, peerPic: fromPic,
+        callType, status: "incoming", direction: "incoming",
+      },
+      micEnabled: true,
+      cameraEnabled: callType === "video",
+      connectionState: "new",
+    });
+    return true;
+  },
+
   /* ── signaling listeners (bound once per socket instance) ───────── */
   initCallListeners: () => {
     const socket = useAuthStore.getState().socket;
@@ -125,25 +140,10 @@ export const useCallStore = create((set, get) => ({
     socket.on(
       "call:incoming",
       ({ callId, callType, from, fromName, fromPic }) => {
-        if (get().call) {
+        if (!get().receiveIncoming({ callId, callType, from, fromName, fromPic })) {
           // Already in a call on this device — tell the caller we're busy.
           socket.emit("call:reject", { to: from, callId });
-          return;
         }
-        set({
-          call: {
-            callId,
-            peerId: from,
-            peerName: fromName,
-            peerPic: fromPic,
-            callType,
-            status: "incoming",
-            direction: "incoming",
-          },
-          micEnabled: true,
-          cameraEnabled: callType === "video",
-          connectionState: "new",
-        });
       }
     );
 
@@ -301,7 +301,7 @@ export const useCallStore = create((set, get) => ({
   },
 
   /* ── callee ─────────────────────────────────────────────────────── */
-  acceptCall: async () => {
+  acceptCall: async ({ fromNotification = false } = {}) => {
     const { call } = get();
     const socket = useAuthStore.getState().socket;
     if (!call || call.status !== "incoming" || !socket?.connected || mediaRequestPending) return;
@@ -344,8 +344,12 @@ export const useCallStore = create((set, get) => ({
       console.error("acceptCall failed:", err);
       stopStream(localStream);
       if (get().call?.callId === call.callId) {
-        toast.error(err instanceof CallRelayError ? err.message : describeMediaError(err));
-        get().rejectCall();
+        if (fromNotification && !(err instanceof CallRelayError)) {
+          toast.error("Tap Accept to start the call, and allow microphone/camera access.");
+        } else {
+          toast.error(err instanceof CallRelayError ? err.message : describeMediaError(err));
+          get().rejectCall();
+        }
       }
     } finally {
       mediaRequestPending = false;

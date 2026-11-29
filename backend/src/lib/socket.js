@@ -5,6 +5,7 @@ import mongoose from "mongoose";
 import { socketAuthMiddleware } from "../middleware/socket.auth.middleware.js";
 import { corsOriginCallback } from "./cors.js";
 import { areFriends } from "../models/Friendship.js";
+import { hasPushRecipient, sendPush, validPushEndpoint } from "./push.js";
 
 const app = express();
 const server = http.createServer(app);
@@ -34,6 +35,16 @@ const isValidCallId = (id) =>
    disconnects (the old single-socket map showed users offline as soon as
    a second device overwrote / closed the entry).                       */
 const userSockets = new Map();
+const pushViews = new Map();
+
+export const getActivePushEndpoints = (userId, peerId) => {
+  const endpoints = new Set();
+  for (const socketId of userSockets.get(String(userId)) || []) {
+    const view = pushViews.get(socketId);
+    if (view?.visible && view.endpoint && (!peerId || view.peerId === String(peerId))) endpoints.add(view.endpoint);
+  }
+  return endpoints;
+};
 
 const addSocket = (userId, socketId) => {
   let sockets = userSockets.get(userId);
@@ -71,8 +82,15 @@ const userCall = new Map();
 
 const isBusy = (userId) => userCall.has(userId);
 
-const registerCall = (callId, callerId, calleeId, callerSocket) => {
-  activeCalls.set(callId, { caller: callerId, callee: calleeId, callerSocket, calleeSocket: null });
+const registerCall = (callId, callerId, calleeId, callerSocket, incoming) => {
+  const timeout = setTimeout(() => {
+    const call = clearCall(callId);
+    if (!call) return;
+    io.to(call.caller).emit("call:ended", { callId, reason: "timeout" });
+    io.to(call.callee).emit("call:ended", { callId, reason: "timeout" });
+  }, 45000);
+  timeout.unref();
+  activeCalls.set(callId, { caller: callerId, callee: calleeId, callerSocket, calleeSocket: null, incoming, timeout });
   userCall.set(callerId, callId);
   userCall.set(calleeId, callId);
 };
@@ -80,6 +98,7 @@ const registerCall = (callId, callerId, calleeId, callerSocket) => {
 const clearCall = (callId) => {
   const call = activeCalls.get(callId);
   if (!call) return null;
+  clearTimeout(call.timeout);
   activeCalls.delete(callId);
   if (userCall.get(call.caller) === callId) userCall.delete(call.caller);
   if (userCall.get(call.callee) === callId) userCall.delete(call.callee);
@@ -89,6 +108,21 @@ const clearCall = (callId) => {
 const isCallParticipant = (callId, userId) => {
   const call = activeCalls.get(callId);
   return !!call && (call.caller === userId || call.callee === userId);
+};
+
+const notifyIncomingCall = (call) => {
+  const { incoming, callee } = call;
+  return sendPush({
+    user: callee,
+    type: incoming.callType === "video" ? "videoCalls" : "voiceCalls",
+    excludeEndpoints: getActivePushEndpoints(callee),
+    payload: {
+      type: "call", callId: incoming.callId, callType: incoming.callType,
+      title: incoming.callType === "video" ? "Incoming Video Call" : "Incoming Voice Call",
+      body: `${incoming.fromName} is calling`,
+      icon: incoming.fromPic,
+    },
+  }).catch((error) => console.error("Could not send call notification:", error.code || error.name));
 };
 
 io.on("connection", (socket) => {
@@ -105,6 +139,15 @@ io.on("connection", (socket) => {
   socket.emit("getOnlineUsers", getOnlineUserIds());
   // …and broadcast only if this connection changed overall presence.
   if (cameOnline) broadcastPresence();
+
+  socket.on("push:visibility", ({ endpoint, visible, peerId } = {}) => {
+    if (!validPushEndpoint(endpoint) || typeof visible !== "boolean" ||
+      (peerId != null && !isValidId(peerId))) {
+      pushViews.delete(socket.id);
+      return;
+    }
+    pushViews.set(socket.id, { endpoint, visible, peerId: peerId || null });
+  });
 
   /* ── chat events ─────────────────────────────────────────────────── */
   socket.on("typing", async ({ receiverId } = {}) => {
@@ -145,18 +188,36 @@ io.on("connection", (socket) => {
     if (isBusy(userId) || isBusy(to)) {
       return socket.emit("call:busy", { callId, to });
     }
-    if (!isUserOnline(to)) {
-      return socket.emit("call:unavailable", { callId, to });
+    const online = isUserOnline(to);
+    if (!online) {
+      try {
+        if (!await hasPushRecipient(to, callType === "video" ? "videoCalls" : "voiceCalls")) {
+          return socket.emit("call:unavailable", { callId, to });
+        }
+      } catch (error) {
+        console.error("Could not check call notification recipients:", error);
+        return socket.emit("call:unavailable", { callId, to });
+      }
     }
+    if (!socket.connected) return;
+    if (isBusy(userId) || isBusy(to)) return socket.emit("call:busy", { callId, to });
 
-    registerCall(callId, userId, to, socket.id);
-    io.to(to).emit("call:incoming", {
+    const incoming = {
       callId,
       callType,
       from: userId,
       fromName: socket.user.fullName,
       fromPic: socket.user.profilePic || "",
-    });
+    };
+    registerCall(callId, userId, to, socket.id, incoming);
+    io.to(to).emit("call:incoming", incoming);
+    notifyIncomingCall(activeCalls.get(callId));
+  });
+
+  socket.on("call:pending", ({ callId } = {}, acknowledge) => {
+    if (typeof acknowledge !== "function" || !isValidCallId(callId)) return;
+    const call = activeCalls.get(callId);
+    acknowledge(call && call.callee === userId && !call.calleeSocket ? call.incoming : null);
   });
 
   socket.on("call:accept", ({ to, callId } = {}) => {
@@ -169,6 +230,8 @@ io.on("connection", (socket) => {
       return;
     }
     call.calleeSocket = socket.id;
+    clearTimeout(call.timeout);
+    call.timeout = null;
     socket.to(userId).emit("call:answered-elsewhere", { callId });
     io.to(call.callerSocket).emit("call:accepted", { callId, from: userId });
   });
@@ -215,16 +278,18 @@ io.on("connection", (socket) => {
     console.log("A user disconnected", socket.user.fullName);
 
     const wentOffline = removeSocket(userId, socket.id);
+    pushViews.delete(socket.id);
     if (wentOffline) broadcastPresence();
 
     const callId = userCall.get(userId);
     const call = activeCalls.get(callId);
-    if (call && (socket.id === call.callerSocket || socket.id === call.calleeSocket ||
-      (wentOffline && call.callee === userId && !call.calleeSocket))) {
+    if (call && (socket.id === call.callerSocket || socket.id === call.calleeSocket)) {
       clearCall(callId);
       const other = call.caller === userId ? call.callee : call.caller;
       io.to(other).emit("call:ended", { callId, from: userId, reason: "disconnected" });
       socket.to(userId).emit("call:ended", { callId, from: userId, reason: "disconnected" });
+    } else if (call && wentOffline && call.callee === userId && !call.calleeSocket) {
+      notifyIncomingCall(call);
     }
     // socket rooms are removed automatically on disconnect
   });

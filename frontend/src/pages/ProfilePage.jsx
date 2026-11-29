@@ -5,6 +5,7 @@ import {
     UserIcon, MailIcon, FileTextIcon, XIcon
 } from "lucide-react";
 import { useAuthStore } from "../store/useAuthStore";
+import NotificationSettings from "../components/NotificationSettings";
 
 function ProfilePage() {
     const { authUser, updateProfile } = useAuthStore();
@@ -235,6 +236,8 @@ function ProfilePage() {
                                 </button>
                             </div>
                         </div>
+
+                        <NotificationSettings />
 
                         {/* Member since */}
                         <div className="text-center pt-2">

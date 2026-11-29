@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import cloudinary from "../lib/cloudinary.js";
-import { io } from "../lib/socket.js";
+import { io, getActivePushEndpoints } from "../lib/socket.js";
+import { sendPush } from "../lib/push.js";
 import Message from "../models/Message.js";
 import User from "../models/User.js";
 import Friendship, { areFriends, friendPair } from "../models/Friendship.js";
@@ -208,6 +209,20 @@ export const sendMessage = async (req, res) => {
     // ignores the echo because it already shows the message).
     io.to(String(receiverId)).emit("newMessage", newMessage);
     io.to(String(senderId)).emit("newMessage", newMessage);
+
+    sendPush({
+      user: receiverId,
+      type: "messages",
+      excludeEndpoints: getActivePushEndpoints(receiverId, senderId),
+      payload: {
+        type: "message",
+        messageId: String(newMessage._id),
+        peerId: String(senderId),
+        title: req.user.fullName,
+        body: text ? String(text).slice(0, 140) : "Sent a photo",
+        icon: req.user.profilePic || "",
+      },
+    }).catch((error) => console.error("Could not send message notification:", error.code || error.name));
 
     res.status(201).json(newMessage);
   } catch (error) {

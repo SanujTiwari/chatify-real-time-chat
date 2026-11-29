@@ -151,6 +151,7 @@ Copy `.env.example` → `.env` and adjust (never commit `.env`).
 | `VITE_DEV_BACKEND_URL` | frontend | Dev-only proxy target used by `vite.config.js`. Default `http://localhost:3001`. |
 | `VITE_TURN_URL` / `VITE_TURN_USERNAME` / `VITE_TURN_CREDENTIAL` | frontend | Optional TURN relay for strict/carrier NATs. |
 | `METERED_APP_NAME` / `METERED_TURN_API_KEY` | backend | Optional Metered Open Relay application name and TURN REST API key. |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | backend | Web Push application keys and contact URI. |
 
 Backend (`backend/.env`): `CLIENT_URL` plus optional `ALLOWED_ORIGINS`
 (comma-separated). In development the backend already allows `localhost` and
@@ -246,9 +247,53 @@ never put a private server secret there. Without a working relay, a call can
 remain connecting or fail despite successful signaling. Both users must allow
 microphone/camera access, and if playback is blocked, tap **Enable audio**.
 
+## Web Push and installation
+
+1. Generate a VAPID key pair once on a trusted machine: `cd backend` then
+   `npx web-push generate-vapid-keys`. Never share or commit the private key,
+   or put it in a `VITE_*` variable. Keep the same keys across deployments.
+2. Set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` in Render's
+   backend environment. The subject is a contact URI, for example
+   `mailto:admin@example.com`. Keep all existing MongoDB, CORS, JWT and TURN
+   settings, and deploy the backend.
+3. On Vercel, keep `VITE_BACKEND_URL` pointing to the HTTPS Render backend
+   when hosting frontend and backend separately. No VAPID environment variable
+   is needed on Vercel: authenticated clients fetch the public key from the
+   backend. Deploy the frontend. Check that `/sw.js`,
+   `/manifest.webmanifest`, and `/icons/icon-192.png` are served from the
+   frontend origin over HTTPS, rather than returning the SPA HTML.
+4. Sign in, choose **Enable notifications**, and accept the browser prompt.
+   Manage account-wide switches, previews, and sound in Profile. Logging out
+   removes the current browser's subscription; other registered devices remain.
+   If VAPID keys change, users need to reopen Chatify to re-register.
+5. On two separate devices signed in as friends, enable notifications on the
+   recipient. Send a message while the recipient is on another website, with
+   the Chatify tab closed, and while the browser is minimized; click it to open
+   the conversation. Try voice and video calls while the recipient is away;
+   click the notification and accept the existing incoming-call screen. Test
+   privacy, category switches and registration on a second recipient device.
+
+On iOS/iPadOS 16.4 or later, Web Push requires adding Chatify to the Home
+Screen and opening that installed app. On Android and supported desktop
+browsers, installation is optional. Use **Install Chatify** where offered, or
+Safari's Share → Add to Home Screen on iOS. Browser and OS power, permissions,
+network, notification-action and sound policies affect delivery; a browser or
+device that is fully stopped may not deliver notifications until it resumes.
+The browser must support background Web Push. Incoming call invitations expire
+after 45 seconds; a notification can remain visible after the call ends.
+Opening or answering a notification does not create a background WebRTC call:
+the app must reconnect, the call must still be ringing, and media permissions
+or another tap may be needed. WebRTC still needs a working TURN setup on
+restrictive networks.
+
+The app currently has no user-blocking or per-conversation muting feature;
+notifications are limited to accepted friends and honor account-level switches.
+Subscription renewal is attempted when the browser emits
+`pushsubscriptionchange`, and otherwise when Chatify is next opened. Expired
+or invalid subscriptions are removed when the push service reports them.
+
 ## Notes
 
 - WebRTC works on the laptop over `http://localhost` too (localhost is treated
   as a secure context). HTTPS + phone is only needed for cross-device calls.
-- No changes are made to production behavior: HTTPS, `host`, and the proxy are
-  all part of Vite's **dev server** config.
+- Vite's HTTPS, `host`, and proxy settings apply to the **dev server** only.

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useCallStore } from "../store/useCallStore";
 import { useChatStore } from "../store/useChatStore";
+import { usePushStore } from "../store/usePushStore";
 import toast from "react-hot-toast";
 
 /**
@@ -36,6 +37,7 @@ function CallModal() {
         screenSharing,
         screenStream,
     } = useCallStore();
+    const { endpoint: pushEndpoint, preferences } = usePushStore();
 
     const [minimized, setMinimized] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
@@ -97,15 +99,17 @@ function CallModal() {
             toast("Incoming call (browser blocked the ringtone)");
         });
         let notification;
-        if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+        const categoryEnabled = call.callType === "video" ? preferences?.videoCalls !== false : preferences?.voiceCalls !== false;
+        if (document.hidden && !pushEndpoint && preferences?.enabled !== false && categoryEnabled &&
+            "Notification" in window && Notification.permission === "granted") {
             try {
-                notification = new Notification(`Incoming call from ${call.peerName}`);
+                notification = new Notification(preferences?.privacy ? "Incoming call" : `Incoming call from ${call.peerName}`, { silent: preferences?.sound === false });
             } catch (error) {
                 console.warn("Desktop call notification failed:", error);
             }
         }
         return () => { ringtone.pause(); notification?.close(); };
-    }, [call?.status, call?.peerName]);
+    }, [call?.status, call?.peerName, call?.callType, pushEndpoint, preferences?.enabled, preferences?.privacy, preferences?.sound, preferences?.videoCalls, preferences?.voiceCalls]);
 
     useEffect(() => {
         if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); setAudioBlocked(false); setMirrorPreview(true); }
