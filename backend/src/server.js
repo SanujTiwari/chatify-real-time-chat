@@ -13,6 +13,7 @@ import session from "express-session"
 import authRoutes from "./routes/auth.route.js"
 import messageRoutes from "./routes/message.route.js"
 import friendRoutes from "./routes/friend.route.js"
+import callRoutes from "./routes/call.route.js"
 import "./lib/googleAuth.js"
 import { connectDB } from "./lib/db.js"
 import { ENV } from "./lib/env.js"
@@ -70,6 +71,7 @@ app.get(
 app.use("/api/auth", authRoutes)
 app.use("/api/messages", messageRoutes)
 app.use("/api/friends", friendRoutes)
+app.use("/api/calls", callRoutes)
 
 if (ENV.NODE_ENV === "production") {
   app.use(express.static(path.join(__dirname, "../frontend/dist")))

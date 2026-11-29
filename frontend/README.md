@@ -150,6 +150,7 @@ Copy `.env.example` → `.env` and adjust (never commit `.env`).
 | `VITE_BACKEND_URL`     | frontend | Optional. Set only to use a backend on a **different** origin (that backend must be HTTPS). Leave empty for same-origin (recommended). |
 | `VITE_DEV_BACKEND_URL` | frontend | Dev-only proxy target used by `vite.config.js`. Default `http://localhost:3001`. |
 | `VITE_TURN_URL` / `VITE_TURN_USERNAME` / `VITE_TURN_CREDENTIAL` | frontend | Optional TURN relay for strict/carrier NATs. |
+| `METERED_APP_NAME` / `METERED_TURN_API_KEY` | backend | Optional Metered Open Relay application name and TURN REST API key. |
 
 Backend (`backend/.env`): `CLIENT_URL` plus optional `ALLOWED_ORIGINS`
 (comma-separated). In development the backend already allows `localhost` and
@@ -221,19 +222,29 @@ delivery; signing up again with that email also opens the retry page.
 ## STUN / TURN
 
 Calls use public STUN by default. STUN alone cannot connect all devices,
-especially on mobile data or restrictive networks. For reliable calling,
-configure a TURN relay reachable by both users with `VITE_TURN_URL`,
-`VITE_TURN_USERNAME`, and `VITE_TURN_CREDENTIAL` in the frontend deployment,
-then rebuild and redeploy the frontend. Test the relay from both networks;
-TURN/TLS or TCP may be needed where UDP is blocked.
+especially on mobile data or restrictive networks. For a Metered relay:
 
-Vite embeds these values in the public frontend bundle. Use restricted relay
-credentials and never put a private TURN server secret in these variables.
-The current frontend uses static credentials; fetching short-lived credentials
-from an authenticated backend would require additional implementation. Without
-a working relay, a call can remain connecting or fail despite successful
-signaling. Both users must allow microphone/camera access, and if a browser
-blocks playback, tap the call's **Enable audio** button.
+1. Create a [Metered Open Relay](https://www.metered.ca/tools/openrelay/)
+   account and obtain its TURN REST API key and application hostname. Check the
+   provider's current quota and pricing before using it.
+2. In Render's backend environment, set `METERED_APP_NAME` to the application
+   name only (the part before `.metered.live`), and `METERED_TURN_API_KEY` to
+   the TURN REST API key. Do not include a URL, protocol, or path in the name.
+   Never commit or share the API key or put it in a `VITE_*` variable.
+3. Deploy both backend and frontend. Each authenticated caller and recipient
+   obtains the provider's ICE server list from `/api/calls/ice-servers` when
+   starting or accepting a call. The API key remains on the backend; the TURN
+   credentials returned by the provider are necessarily visible to the client.
+   Manage their lifetime, usage limits and rotation in the provider account.
+4. Test a call between two different networks. TURN/TLS or TCP may be needed
+   where UDP is blocked; Metered's returned list supplies its available URLs.
+
+An alternative static relay can still be set with `VITE_TURN_URL`,
+`VITE_TURN_USERNAME`, and `VITE_TURN_CREDENTIAL` in the frontend deployment.
+Vite embeds these values in the public bundle: use restricted credentials and
+never put a private server secret there. Without a working relay, a call can
+remain connecting or fail despite successful signaling. Both users must allow
+microphone/camera access, and if playback is blocked, tap **Enable audio**.
 
 ## Notes
 

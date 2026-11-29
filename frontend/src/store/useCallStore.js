@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import toast from "react-hot-toast";
 import { useAuthStore } from "./useAuthStore";
+import { axiosInstance } from "../lib/axios";
 
 /* ── WebRTC helpers (module-scoped: not reactive state) ─────────────── */
 const ICE_SERVERS = (() => {
@@ -21,6 +22,22 @@ const ICE_SERVERS = (() => {
 })();
 
 const RING_TIMEOUT_MS = 45000;
+
+class CallRelayError extends Error {}
+
+const loadIceServers = async () => {
+  try {
+    const { data } = await axiosInstance.get("/calls/ice-servers", { timeout: 15000 });
+    if (typeof data?.configured !== "boolean" || !Array.isArray(data.iceServers) ||
+      (data.configured && data.iceServers.length === 0)) {
+      throw new Error("Invalid ICE server response");
+    }
+    return [...ICE_SERVERS, ...data.iceServers];
+  } catch (error) {
+    console.error("Could not load call relay configuration:", error.message);
+    throw new CallRelayError("Could not load call relay settings. Please try again or contact the administrator.");
+  }
+};
 
 let peerConnection = null;
 let pendingCandidates = [];
@@ -229,12 +246,14 @@ export const useCallStore = create((set, get) => ({
 
     const callId = generateCallId();
     mediaRequestPending = true;
+    let localStream;
     try {
-      const localStream = await navigator.mediaDevices.getUserMedia({
+      localStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
         video: callType === "video" ? { facingMode: "user" } : false,
       });
 
+      const iceServers = await loadIceServers();
       if (!socket.connected || useAuthStore.getState().socket !== socket || get().call) {
         stopStream(localStream);
         toast.error("Could not start the call. Please try again.");
@@ -258,7 +277,7 @@ export const useCallStore = create((set, get) => ({
         connectionState: "new",
       });
 
-      createPeerConnection(callId, peer._id, set, get);
+      createPeerConnection(callId, peer._id, set, get, iceServers);
       localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream));
 
       socket.emit("call:invite", { to: peer._id, callId, callType });
@@ -273,8 +292,9 @@ export const useCallStore = create((set, get) => ({
       }, RING_TIMEOUT_MS);
     } catch (err) {
       console.error("startCall failed:", err);
-      toast.error(describeMediaError(err));
-      get().cleanupCall();
+      stopStream(localStream);
+      toast.error(err instanceof CallRelayError ? err.message : describeMediaError(err));
+      if (get().call?.callId === callId) get().cleanupCall();
     } finally {
       mediaRequestPending = false;
     }
@@ -293,13 +313,16 @@ export const useCallStore = create((set, get) => ({
     }
 
     mediaRequestPending = true;
+    let localStream;
     try {
-      const localStream = await navigator.mediaDevices.getUserMedia({
+      localStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
         video: call.callType === "video" ? { facingMode: "user" } : false,
       });
 
-      if (get().call?.callId !== call.callId || get().call?.status !== "incoming" || !socket.connected) {
+      const iceServers = await loadIceServers();
+      if (get().call?.callId !== call.callId || get().call?.status !== "incoming" ||
+        !socket.connected || useAuthStore.getState().socket !== socket) {
         stopStream(localStream);
         return;
       }
@@ -313,14 +336,15 @@ export const useCallStore = create((set, get) => ({
         connectionState: "new",
       });
 
-      createPeerConnection(call.callId, call.peerId, set, get);
+      createPeerConnection(call.callId, call.peerId, set, get, iceServers);
       localStream.getTracks().forEach((track) => peerConnection.addTrack(track, localStream));
 
       socket.emit("call:accept", { to: call.peerId, callId: call.callId });
     } catch (err) {
       console.error("acceptCall failed:", err);
+      stopStream(localStream);
       if (get().call?.callId === call.callId) {
-        toast.error(describeMediaError(err));
+        toast.error(err instanceof CallRelayError ? err.message : describeMediaError(err));
         get().rejectCall();
       }
     } finally {
@@ -471,7 +495,7 @@ export const useCallStore = create((set, get) => ({
 }));
 
 /* ── peer connection factory ────────────────────────────────────────── */
-function createPeerConnection(callId, peerId, set, get) {
+function createPeerConnection(callId, peerId, set, get, iceServers) {
   if (peerConnection) {
     peerConnection.close();
     peerConnection = null;
@@ -480,7 +504,7 @@ function createPeerConnection(callId, peerId, set, get) {
   signalQueue = Promise.resolve();
 
   const socket = useAuthStore.getState().socket;
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const pc = new RTCPeerConnection({ iceServers });
   const remoteStream = new MediaStream();
 
   pc.onicecandidate = (event) => {
