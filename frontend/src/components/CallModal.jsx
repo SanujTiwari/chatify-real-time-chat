@@ -39,7 +39,10 @@ function CallModal() {
 
     const [minimized, setMinimized] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    const [mirrorPreview, setMirrorPreview] = useState(true);
     const [audioOutput, setAudioOutput] = useState("");
+    const [audioBlocked, setAudioBlocked] = useState(false);
+    const [now, setNow] = useState(Date.now());
     const localVideoRef = useRef(null);
     const remoteVideoRef = useRef(null);
     const remoteAudioRef = useRef(null);
@@ -47,18 +50,28 @@ function CallModal() {
     useEffect(() => {
         if (localVideoRef.current && (screenStream || localStream)) {
             localVideoRef.current.srcObject = screenStream || localStream;
-            localVideoRef.current.play?.().catch(() => {});
+            localVideoRef.current.play?.().catch((error) => {
+                console.warn("Local video playback failed:", error);
+            });
         }
     }, [localStream, screenStream, call?.status, minimized]);
 
     useEffect(() => {
+        let cancelled = false;
         if (remoteVideoRef.current && remoteStream) {
             remoteVideoRef.current.srcObject = remoteStream;
-            remoteVideoRef.current.play?.().catch(() => {});
+            remoteVideoRef.current.play?.().catch((error) => {
+                console.warn("Remote video playback failed:", error);
+            });
         }
         if (remoteAudioRef.current && remoteStream) {
             remoteAudioRef.current.srcObject = remoteStream;
-            remoteAudioRef.current.play?.().catch(() => {});
+            remoteAudioRef.current.play().then(() => {
+                if (!cancelled) setAudioBlocked(false);
+            }).catch((error) => {
+                console.warn("Remote audio playback blocked:", error);
+                if (!cancelled) setAudioBlocked(true);
+            });
             if (audioOutput && remoteAudioRef.current.setSinkId) {
                 remoteAudioRef.current.setSinkId(audioOutput).catch((error) => {
                     console.error("Could not restore audio output:", error);
@@ -66,7 +79,14 @@ function CallModal() {
                 });
             }
         }
+        return () => { cancelled = true; };
     }, [remoteStream, call?.status, minimized, audioOutput]);
+
+    useEffect(() => {
+        if (!call?.connectedAt) return;
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, [call?.connectedAt]);
 
     useEffect(() => {
         if (call?.status !== "incoming") return;
@@ -88,8 +108,18 @@ function CallModal() {
     }, [call?.status, call?.peerName]);
 
     useEffect(() => {
-        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); }
+        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); setAudioBlocked(false); setMirrorPreview(true); }
     }, [call]);
+
+    const enableAudio = async () => {
+        try {
+            await remoteAudioRef.current.play();
+            setAudioBlocked(false);
+        } catch (error) {
+            console.error("Could not play call audio:", error);
+            toast.error("Could not play call audio. Check your device volume and browser permissions.");
+        }
+    };
 
     const selectAudioOutput = async () => {
         if (!navigator.mediaDevices?.selectAudioOutput || !remoteAudioRef.current?.setSinkId) {
@@ -113,6 +143,7 @@ function CallModal() {
             <div className="fixed top-3 right-3 z-[100] bg-slate-800 border border-slate-600 rounded-xl p-3 shadow-xl flex items-center gap-3">
                 <audio ref={remoteAudioRef} autoPlay />
                 <span className="text-sm text-slate-100">Call with {call.peerName}</span>
+                {audioBlocked && <button onClick={enableAudio} className="text-amber-300 text-sm">Enable audio</button>}
                 <button onClick={() => setMinimized(false)} className="text-cyan-400 text-sm">Return to call</button>
                 <button onClick={endCall} className="text-red-400" title="Hang up"><PhoneOffIcon className="size-5" /></button>
             </div>
@@ -124,13 +155,15 @@ function CallModal() {
     const isOutgoingRing = call.status === "ringing";
     const isActive = call.status === "active" || call.status === "connecting";
     const avatar = call.peerPic || "/avatar.png";
+    const elapsed = call.connectedAt ? Math.max(0, Math.floor((now - call.connectedAt) / 1000)) : 0;
+    const duration = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
 
     const statusText = isIncoming
         ? `Incoming ${isVideoCall ? "video" : "voice"} call`
         : isOutgoingRing
             ? "Ringing…"
             : connectionState === "connected" || call.status === "active"
-                ? "Connected"
+                ? duration
                 : "Connecting…";
 
     return (
@@ -167,6 +200,7 @@ function CallModal() {
                                 setMinimized(true);
                             }} className="block w-full text-left px-2 py-2 hover:bg-slate-700">Open chat</button>
                             {isVideoCall && <button onClick={() => { setMenuOpen(false); screenSharing ? stopScreenShare() : startScreenShare(); }} className="block w-full text-left px-2 py-2 hover:bg-slate-700">{screenSharing ? "Stop screen sharing" : "Share screen"}</button>}
+                            {isVideoCall && <button onClick={() => { setMirrorPreview(!mirrorPreview); setMenuOpen(false); }} className="block w-full text-left px-2 py-2 hover:bg-slate-700">{mirrorPreview ? "Unmirror preview" : "Mirror preview"}</button>}
                         </div>
                     )}
                 </div>
@@ -186,6 +220,7 @@ function CallModal() {
                     {!isActive && <LoaderIcon className="size-4 animate-spin" />}
                     {statusText}
                 </p>
+                {audioBlocked && <button onClick={enableAudio} className="mt-3 rounded-lg bg-amber-500 px-3 py-2 text-sm text-slate-950">Tap to enable call audio</button>}
             </div>
 
             {/* Local preview (video calls) */}
@@ -196,7 +231,7 @@ function CallModal() {
                         autoPlay
                         playsInline
                         muted
-                        className={`size-full object-cover ${cameraEnabled || screenSharing ? "" : "opacity-30"}`}
+                        className={`size-full object-cover ${!screenSharing && mirrorPreview ? "-scale-x-100" : ""} ${cameraEnabled || screenSharing ? "" : "opacity-30"}`}
                     />
                     {!cameraEnabled && !screenSharing && (
                         <div className="absolute inset-0 flex items-center justify-center">

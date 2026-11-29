@@ -157,6 +157,20 @@ private LAN origins over both http and https, so the HTTPS phone origin needs no
 extra config. Production does **not** auto-allow LAN, so list your real origin
 there.
 
+For separate Vercel and Render deployments, set `CLIENT_URL` on Render to the
+exact Vercel origin (for example `https://chatify-real-time-chat.vercel.app`).
+Set `ALLOWED_ORIGINS` only for additional trusted origins, then redeploy the
+backend. REST and Socket.IO both use this allowlist. If `/api/friends/search`
+returns 404, verify that Render deployed the same Git commit as the frontend
+and that `VITE_BACKEND_URL` points to that backend. An unauthenticated request
+to the current route should be rejected, not return 404.
+
+If Render logs `querySrv ENOTFOUND`, its MongoDB SRV hostname could not be
+resolved. Check that the Render `MONGO_URI` uses the current connection string
+from the intended Atlas cluster and that the cluster and DNS are available.
+This error alone does not establish an Atlas IP allowlist problem. Never enable
+an in-memory fallback as a production fix; it does not persist data.
+
 ### Google OAuth
 
 In [Google Cloud Console](https://console.cloud.google.com/auth/clients), select
@@ -201,12 +215,25 @@ delivery; signing up again with that email also opens the retry page.
 - Incoming calls ring while the app is open. Browser autoplay rules can block
   the ringtone. Screen sharing requires a supported browser and a video call;
   audio-output selection depends on browser/device support and permissions.
+  Use the call's three-dot menu to mirror or unmirror your local preview;
+  this does not flip the video sent to the other person.
 
 ## STUN / TURN
 
-Calls use public STUN by default (`stun.l.google.com`), which is enough when both
-devices are on the same network. Across strict/carrier NATs, configure a TURN
-relay via the `VITE_TURN_*` variables. See `src/store/useCallStore.js`.
+Calls use public STUN by default. STUN alone cannot connect all devices,
+especially on mobile data or restrictive networks. For reliable calling,
+configure a TURN relay reachable by both users with `VITE_TURN_URL`,
+`VITE_TURN_USERNAME`, and `VITE_TURN_CREDENTIAL` in the frontend deployment,
+then rebuild and redeploy the frontend. Test the relay from both networks;
+TURN/TLS or TCP may be needed where UDP is blocked.
+
+Vite embeds these values in the public frontend bundle. Use restricted relay
+credentials and never put a private TURN server secret in these variables.
+The current frontend uses static credentials; fetching short-lived credentials
+from an authenticated backend would require additional implementation. Without
+a working relay, a call can remain connecting or fail despite successful
+signaling. Both users must allow microphone/camera access, and if a browser
+blocks playback, tap the call's **Enable audio** button.
 
 ## Notes
 

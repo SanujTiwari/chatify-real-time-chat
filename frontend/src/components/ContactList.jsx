@@ -10,6 +10,7 @@ function ContactList({ searchQuery = "" }) {
   const { onlineUsers } = useAuthStore();
   const [result, setResult] = useState(null);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
 
   useEffect(() => {
     getAllContacts();
@@ -18,6 +19,7 @@ function ContactList({ searchQuery = "" }) {
   useEffect(() => {
     const query = searchQuery.trim();
     setResult(null);
+    setSearchError("");
     if (!query) { setSearching(false); return; }
     const controller = new AbortController();
     setSearching(true);
@@ -26,7 +28,12 @@ function ContactList({ searchQuery = "" }) {
         const res = await axiosInstance.get("/friends/search", { params: { q: query }, signal: controller.signal });
         setResult(res.data);
       } catch (error) {
-        if (error.code !== "ERR_CANCELED") toast.error(error.response?.data?.message || "Search failed");
+        if (error.code !== "ERR_CANCELED") {
+          console.error("Friend search failed:", error);
+          setSearchError(error.response?.status === 404
+            ? "Search service is unavailable. Check the backend deployment."
+            : error.response?.data?.message || "Search failed. Please try again.");
+        }
       } finally {
         if (!controller.signal.aborted) setSearching(false);
       }
@@ -48,6 +55,7 @@ function ContactList({ searchQuery = "" }) {
 
   if (searchQuery.trim()) {
     if (searching) return <p className="text-center text-slate-400 text-sm py-4">Searching...</p>;
+    if (searchError) return <p role="alert" className="text-center text-red-400 text-sm py-4">{searchError}</p>;
     if (!result) return <p className="text-center text-slate-400 text-sm py-4">No user found. Enter the exact username or email.</p>;
     return (
       <div className="bg-cyan-500/10 p-4 rounded-lg">

@@ -71,8 +71,8 @@ const userCall = new Map();
 
 const isBusy = (userId) => userCall.has(userId);
 
-const registerCall = (callId, callerId, calleeId) => {
-  activeCalls.set(callId, { caller: callerId, callee: calleeId });
+const registerCall = (callId, callerId, calleeId, callerSocket) => {
+  activeCalls.set(callId, { caller: callerId, callee: calleeId, callerSocket, calleeSocket: null });
   userCall.set(callerId, callId);
   userCall.set(calleeId, callId);
 };
@@ -149,7 +149,7 @@ io.on("connection", (socket) => {
       return socket.emit("call:unavailable", { callId, to });
     }
 
-    registerCall(callId, userId, to);
+    registerCall(callId, userId, to, socket.id);
     io.to(to).emit("call:incoming", {
       callId,
       callType,
@@ -164,24 +164,32 @@ io.on("connection", (socket) => {
     const call = activeCalls.get(callId);
     // Only the callee may accept, and only for their own live call.
     if (!call || call.callee !== userId || call.caller !== to) return;
-    io.to(to).emit("call:accepted", { callId, from: userId });
+    if (call.calleeSocket) {
+      if (call.calleeSocket !== socket.id) socket.emit("call:answered-elsewhere", { callId });
+      return;
+    }
+    call.calleeSocket = socket.id;
+    socket.to(userId).emit("call:answered-elsewhere", { callId });
+    io.to(call.callerSocket).emit("call:accepted", { callId, from: userId });
   });
 
   socket.on("call:reject", ({ to, callId } = {}) => {
     if (!isValidId(to) || !isValidCallId(callId)) return;
     const call = activeCalls.get(callId);
-    if (!call || call.callee !== userId || call.caller !== to) return;
+    if (!call || call.callee !== userId || call.caller !== to || call.calleeSocket) return;
     clearCall(callId);
-    io.to(to).emit("call:rejected", { callId, from: userId });
+    io.to(call.callerSocket).emit("call:rejected", { callId, from: userId });
+    socket.to(userId).emit("call:ended", { callId, from: userId, reason: "declined" });
   });
 
   socket.on("call:end", ({ to, callId, reason } = {}) => {
     if (!isValidId(to) || !isValidCallId(callId)) return;
-    if (!isCallParticipant(callId, userId)) return;
-    const call = clearCall(callId);
-    if (!call) return;
+    const call = activeCalls.get(callId);
+    if (!call || !isCallParticipant(callId, userId)) return;
+    if (socket.id !== (call.caller === userId ? call.callerSocket : call.calleeSocket)) return;
     const other = call.caller === userId ? call.callee : call.caller;
     if (other === to) {
+      clearCall(callId);
       io.to(to).emit("call:ended", {
         callId,
         from: userId,
@@ -195,8 +203,11 @@ io.on("connection", (socket) => {
     // Only participants of a live call may exchange SDP/ICE for it.
     if (!isCallParticipant(callId, userId)) return;
     const call = activeCalls.get(callId);
-    if (call.caller !== to && call.callee !== to) return;
-    io.to(to).emit("call:signal", { callId, from: userId, data });
+    const isCaller = call.caller === userId;
+    if (to !== (isCaller ? call.callee : call.caller)) return;
+    if (socket.id !== (isCaller ? call.callerSocket : call.calleeSocket)) return;
+    const targetSocket = isCaller ? call.calleeSocket : call.callerSocket;
+    if (targetSocket) io.to(targetSocket).emit("call:signal", { callId, from: userId, data });
   });
 
   /* ── disconnect ──────────────────────────────────────────────────── */
@@ -204,19 +215,16 @@ io.on("connection", (socket) => {
     console.log("A user disconnected", socket.user.fullName);
 
     const wentOffline = removeSocket(userId, socket.id);
-    if (wentOffline) {
-      broadcastPresence();
+    if (wentOffline) broadcastPresence();
 
-      // If this user's last device dropped mid-call/ring, end the call for
-      // the other party too.
-      const callId = userCall.get(userId);
-      if (callId) {
-        const call = clearCall(callId);
-        if (call) {
-          const other = call.caller === userId ? call.callee : call.caller;
-          io.to(other).emit("call:ended", { callId, from: userId, reason: "disconnected" });
-        }
-      }
+    const callId = userCall.get(userId);
+    const call = activeCalls.get(callId);
+    if (call && (socket.id === call.callerSocket || socket.id === call.calleeSocket ||
+      (wentOffline && call.callee === userId && !call.calleeSocket))) {
+      clearCall(callId);
+      const other = call.caller === userId ? call.callee : call.caller;
+      io.to(other).emit("call:ended", { callId, from: userId, reason: "disconnected" });
+      socket.to(userId).emit("call:ended", { callId, from: userId, reason: "disconnected" });
     }
     // socket rooms are removed automatically on disconnect
   });

@@ -27,6 +27,8 @@ let pendingCandidates = [];
 let ringTimeout = null;
 let boundSocket = null;
 let displayStream = null;
+let signalQueue = Promise.resolve();
+let mediaRequestPending = false;
 
 const generateCallId = () => {
   try {
@@ -97,6 +99,12 @@ export const useCallStore = create((set, get) => ({
     if (!socket || socket === boundSocket) return;
     boundSocket = socket;
 
+    socket.on("disconnect", () => {
+      if (boundSocket !== socket || !get().call) return;
+      toast.error("Call disconnected from the server. Please call again.");
+      get().cleanupCall();
+    });
+
     socket.on(
       "call:incoming",
       ({ callId, callType, from, fromName, fromPic }) => {
@@ -125,8 +133,16 @@ export const useCallStore = create((set, get) => ({
     socket.on("call:accepted", async ({ callId }) => {
       const { call } = get();
       if (!call || call.callId !== callId || call.direction !== "outgoing") return;
+      clearTimeout(ringTimeout);
+      ringTimeout = null;
       set({ call: { ...call, status: "connecting" } });
       await get().sendOffer();
+    });
+
+    socket.on("call:answered-elsewhere", ({ callId }) => {
+      if (get().call?.callId !== callId) return;
+      toast("Call answered on another device");
+      get().cleanupCall();
     });
 
     socket.on("call:rejected", ({ callId }) => {
@@ -135,12 +151,14 @@ export const useCallStore = create((set, get) => ({
       get().cleanupCall();
     });
 
-    socket.on("call:busy", () => {
+    socket.on("call:busy", ({ callId }) => {
+      if (get().call?.callId !== callId) return;
       toast.error("User is already in a call");
       get().cleanupCall();
     });
 
-    socket.on("call:unavailable", () => {
+    socket.on("call:unavailable", ({ callId }) => {
+      if (get().call?.callId !== callId) return;
       toast.error("User is offline");
       get().cleanupCall();
     });
@@ -151,27 +169,31 @@ export const useCallStore = create((set, get) => ({
       get().cleanupCall();
     });
 
-    socket.on("call:signal", async ({ callId, from, data }) => {
+    socket.on("call:signal", ({ callId, from, data }) => {
       const { call } = get();
-      if (!call || call.callId !== callId || !peerConnection) return;
+      if (!call || call.callId !== callId || call.peerId !== from || !peerConnection) return;
       const pc = peerConnection;
-      try {
+      signalQueue = signalQueue.then(async () => {
+        if (peerConnection !== pc || get().call?.callId !== callId) return;
         if (data?.sdp) {
           await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          if (peerConnection !== pc || get().call?.callId !== callId) return;
           // Flush ICE candidates that arrived before the description
-          for (const candidate of pendingCandidates) {
+          const candidates = pendingCandidates;
+          pendingCandidates = [];
+          for (const candidate of candidates) {
+            if (peerConnection !== pc || get().call?.callId !== callId) return;
             try {
               await pc.addIceCandidate(new RTCIceCandidate(candidate));
             } catch (err) {
               console.warn("addIceCandidate failed:", err);
             }
           }
-          pendingCandidates = [];
-
           // Callee answers an offer from the caller
           if (data.sdp.type === "offer") {
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
+            if (peerConnection !== pc || get().call?.callId !== callId) return;
             socket.emit("call:signal", {
               to: from,
               callId,
@@ -185,9 +207,13 @@ export const useCallStore = create((set, get) => ({
             pendingCandidates.push(data.candidate);
           }
         }
-      } catch (err) {
+      }).catch((err) => {
         console.error("Error handling call signal:", err);
-      }
+        if (peerConnection === pc && get().call?.callId === callId) {
+          toast.error("Could not establish the call. Please try again.");
+          get().endCall();
+        }
+      });
     });
   },
 
@@ -195,18 +221,25 @@ export const useCallStore = create((set, get) => ({
   startCall: async (callType, peer) => {
     const socket = useAuthStore.getState().socket;
     if (!socket?.connected) return toast.error("Not connected to server");
-    if (get().call) return toast.error("You are already in a call");
+    if (get().call || mediaRequestPending) return toast.error("You are already starting or in a call");
     const support = mediaSupport();
     if (!support.ok) {
       return toast.error(mediaSupportMessage(support.reason));
     }
 
     const callId = generateCallId();
+    mediaRequestPending = true;
     try {
       const localStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: callType === "video",
+        video: callType === "video" ? { facingMode: "user" } : false,
       });
+
+      if (!socket.connected || useAuthStore.getState().socket !== socket || get().call) {
+        stopStream(localStream);
+        toast.error("Could not start the call. Please try again.");
+        return;
+      }
 
       set({
         call: {
@@ -242,6 +275,8 @@ export const useCallStore = create((set, get) => ({
       console.error("startCall failed:", err);
       toast.error(describeMediaError(err));
       get().cleanupCall();
+    } finally {
+      mediaRequestPending = false;
     }
   },
 
@@ -249,7 +284,7 @@ export const useCallStore = create((set, get) => ({
   acceptCall: async () => {
     const { call } = get();
     const socket = useAuthStore.getState().socket;
-    if (!call || !socket) return;
+    if (!call || call.status !== "incoming" || !socket?.connected || mediaRequestPending) return;
     const support = mediaSupport();
     if (!support.ok) {
       toast.error(mediaSupportMessage(support.reason));
@@ -257,11 +292,17 @@ export const useCallStore = create((set, get) => ({
       return;
     }
 
+    mediaRequestPending = true;
     try {
       const localStream = await navigator.mediaDevices.getUserMedia({
         audio: true,
-        video: call.callType === "video",
+        video: call.callType === "video" ? { facingMode: "user" } : false,
       });
+
+      if (get().call?.callId !== call.callId || get().call?.status !== "incoming" || !socket.connected) {
+        stopStream(localStream);
+        return;
+      }
 
       set({
         localStream,
@@ -278,8 +319,12 @@ export const useCallStore = create((set, get) => ({
       socket.emit("call:accept", { to: call.peerId, callId: call.callId });
     } catch (err) {
       console.error("acceptCall failed:", err);
-      toast.error(describeMediaError(err));
-      get().rejectCall();
+      if (get().call?.callId === call.callId) {
+        toast.error(describeMediaError(err));
+        get().rejectCall();
+      }
+    } finally {
+      mediaRequestPending = false;
     }
   },
 
@@ -305,17 +350,22 @@ export const useCallStore = create((set, get) => ({
     const { call } = get();
     const socket = useAuthStore.getState().socket;
     if (!call || !peerConnection || !socket) return;
+    const pc = peerConnection;
     try {
-      const offer = await peerConnection.createOffer();
-      await peerConnection.setLocalDescription(offer);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (peerConnection !== pc || get().call?.callId !== call.callId) return;
       socket.emit("call:signal", {
         to: call.peerId,
         callId: call.callId,
-        data: { sdp: peerConnection.localDescription },
+        data: { sdp: pc.localDescription },
       });
     } catch (err) {
       console.error("sendOffer failed:", err);
-      get().endCall();
+      if (peerConnection === pc && get().call?.callId === call.callId) {
+        toast.error("Could not establish the call. Please try again.");
+        get().endCall();
+      }
     }
   },
 
@@ -406,6 +456,7 @@ export const useCallStore = create((set, get) => ({
       peerConnection = null;
     }
     pendingCandidates = [];
+    signalQueue = Promise.resolve();
     set({
       call: null,
       localStream: null,
@@ -426,9 +477,11 @@ function createPeerConnection(callId, peerId, set, get) {
     peerConnection = null;
   }
   pendingCandidates = [];
+  signalQueue = Promise.resolve();
 
   const socket = useAuthStore.getState().socket;
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const remoteStream = new MediaStream();
 
   pc.onicecandidate = (event) => {
     if (event.candidate && socket) {
@@ -441,10 +494,15 @@ function createPeerConnection(callId, peerId, set, get) {
   };
 
   pc.ontrack = (event) => {
-    if (event.streams?.[0]) set({ remoteStream: event.streams[0] });
+    if (peerConnection !== pc) return;
+    if (!remoteStream.getTracks().some((track) => track.id === event.track.id)) {
+      remoteStream.addTrack(event.track);
+    }
+    set({ remoteStream });
   };
 
   pc.onconnectionstatechange = () => {
+    if (peerConnection !== pc) return;
     const state = pc.connectionState;
     set({ connectionState: state });
     const { call } = get();
@@ -454,9 +512,9 @@ function createPeerConnection(callId, peerId, set, get) {
         clearTimeout(ringTimeout);
         ringTimeout = null;
       }
-      set({ call: { ...get().call, status: "active" } });
+      set({ call: { ...call, status: "active", connectedAt: call.connectedAt || Date.now() } });
     } else if (state === "failed") {
-      toast.error("Call connection failed");
+      toast.error("Call connection failed. Check your network or TURN relay configuration.");
       get().endCall();
     }
   };

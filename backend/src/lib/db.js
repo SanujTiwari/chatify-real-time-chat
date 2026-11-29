@@ -22,14 +22,18 @@ export const connectDB = async () => {
     console.log("MONGODB CONNECTED:", conn.connection.host);
   } catch (error) {
     console.error("Error connection to MONGODB:", error.message);
-    console.error("IMPORTANT: Your current IP address is likely not whitelisted on MongoDB Atlas.");
+    if (error.code === "ENOTFOUND" && error.syscall === "querySrv") {
+      console.error("MongoDB SRV hostname could not be resolved. Check the MONGO_URI hostname, DNS, and cluster availability.");
+    } else {
+      console.error("Check the MongoDB URI, credentials, DNS, and Atlas network access.");
+    }
 
     if (!memoryFallbackEnabled()) {
       console.error(
         "FATAL: refusing to start with an in-memory database " +
           `(NODE_ENV=${ENV.NODE_ENV || "undefined"}, MONGO_MEMORY_FALLBACK=${ENV.MONGO_MEMORY_FALLBACK || "unset"}).`
       );
-      console.error("Fix MONGO_URI / Atlas IP allow-list, or set MONGO_MEMORY_FALLBACK=true for local development.");
+      console.error("Fix the MongoDB connection configuration, or set MONGO_MEMORY_FALLBACK=true for local development.");
       process.exit(1);
     }
 
