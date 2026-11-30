@@ -4,7 +4,7 @@ import { useChatStore } from "../store/useChatStore";
 import { useAuthStore } from "../store/useAuthStore";
 
 import BorderAnimatedContainer from "../components/BorderAnimatedContainer";
-import ProfileHeader from "../components/ProfileHeader";
+import FriendNotifications from "../components/FriendNotifications";
 import ChatsList from "../components/ChatsList";
 import ContactList from "../components/ContactList";
 import ChatContainer from "../components/ChatContainer";
@@ -14,7 +14,6 @@ function ChatPage() {
   const { activeTab, setActiveTab, selectedUser, resetForUser } = useChatStore();
   const userId = useAuthStore((state) => state.authUser?._id);
   const [searchQuery, setSearchQuery] = useState("");
-  const [showNewChatMenu, setShowNewChatMenu] = useState(false);
 
   useLayoutEffect(() => {
     resetForUser(userId);
@@ -47,6 +46,7 @@ function ChatPage() {
                   </h1>
                   <p className="text-xs text-slate-500 mt-0.5">Your messages, secure & fast</p>
                 </div>
+                <FriendNotifications />
               </div>
             </div>
 
@@ -123,14 +123,16 @@ function ChatPage() {
       </BorderAnimatedContainer>
 
       {/* Floating Action Button - New Chat */}
-      <button
-        onClick={() => setActiveTab("contacts")}
-        className="fixed bottom-24 md:bottom-6 right-6 size-14 bg-gradient-to-br from-cyan-400 to-cyan-500 hover:from-cyan-300 hover:to-cyan-400 text-white rounded-full shadow-lg hover:shadow-cyan-500/50 flex items-center justify-center transition-all duration-300 hover:scale-110 active:scale-95 font-bold"
-        title="Start a new chat"
-        aria-label="Start a new chat"
-      >
-        <PlusIcon className="size-6" />
-      </button>
+      {!selectedUser && (
+        <button
+          onClick={() => setActiveTab("contacts")}
+          className="fixed bottom-24 md:bottom-6 right-6 size-14 bg-gradient-to-br from-cyan-400 to-cyan-500 hover:from-cyan-300 hover:to-cyan-400 text-white rounded-full shadow-lg hover:shadow-cyan-500/50 flex items-center justify-center transition-all duration-300 hover:scale-110 active:scale-95 font-bold"
+          title="Start a new chat"
+          aria-label="Start a new chat"
+        >
+          <PlusIcon className="size-6" />
+        </button>
+      )}
     </div>
   );
 }

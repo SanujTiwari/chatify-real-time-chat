@@ -1,5 +1,8 @@
 import { XIcon, UserIcon, MailIcon, FileTextIcon } from "lucide-react";
 import { useAuthStore } from "../store/useAuthStore";
+import { useChatStore } from "../store/useChatStore";
+import ThemePicker from "./ThemePicker";
+import { useState } from "react";
 
 /**
  * UserProfileModal — read-only slide-in panel showing another user's profile.
@@ -9,6 +12,8 @@ import { useAuthStore } from "../store/useAuthStore";
  */
 function UserProfileModal({ user, onClose }) {
     const { onlineUsers } = useAuthStore();
+    const { chatTheme, updateChatSettings } = useChatStore();
+    const [themePickerOpen, setThemePickerOpen] = useState(false);
     const isOnline = onlineUsers.includes(user._id);
 
     return (
@@ -85,6 +90,18 @@ function UserProfileModal({ user, onClose }) {
                                 </p>
                             </div>
                         </div>
+                    </div>
+
+                    {/* Chat Theme Picker */}
+                    <div className="bg-slate-800/50 rounded-xl p-4 border border-slate-700/50">
+                        <p className="text-xs text-slate-500 mb-3 font-medium">Chat Theme</p>
+                        <ThemePicker
+                            open={themePickerOpen}
+                            onToggle={() => setThemePickerOpen((o) => !o)}
+                            currentTheme={chatTheme}
+                            onSelect={(theme) => updateChatSettings({ theme })}
+                            onWallpaper={(wallpaper) => updateChatSettings({ wallpaper })}
+                        />
                     </div>
                 </div>
 

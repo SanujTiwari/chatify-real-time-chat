@@ -249,6 +249,11 @@ microphone/camera access, and if playback is blocked, tap **Enable audio**.
 
 ## Web Push and installation
 
+For local development, set these same three VAPID values in the ignored
+`backend/.env` file and restart the backend. Use a valid `mailto:` contact or
+an HTTPS URL you control for `VAPID_SUBJECT`. Keep the key pair stable; do not
+commit it or share the private key.
+
 1. Generate a VAPID key pair once on a trusted machine: `cd backend` then
    `npx web-push generate-vapid-keys`. Never share or commit the private key,
    or put it in a `VITE_*` variable. Keep the same keys across deployments.

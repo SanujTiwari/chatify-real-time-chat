@@ -4,12 +4,14 @@ import toast from "react-hot-toast";
 import { axiosInstance } from "../lib/axios";
 import { useAuthStore } from "../store/useAuthStore";
 import { useChatStore } from "../store/useChatStore";
+import { usePushStore } from "../store/usePushStore";
 
 function FriendNotifications() {
   const [open, setOpen] = useState(false);
   const [requests, setRequests] = useState([]);
   const loadVersion = useRef(0);
   const socket = useAuthStore((state) => state.socket);
+  const { preferences, endpoint, loading, enable } = usePushStore();
   const getAllContacts = useChatStore((state) => state.getAllContacts);
   const getMyChatPartners = useChatStore((state) => state.getMyChatPartners);
   const load = useCallback(async () => {
@@ -63,13 +65,13 @@ function FriendNotifications() {
 
   return (
     <div className="relative">
-      <button onClick={() => setOpen(!open)} title="Friend request notifications"
-        aria-label={`Friend requests, ${unread} unread`} className="relative text-slate-400 hover:text-slate-200">
+      <button onClick={() => setOpen(!open)} title="Friend request notifications" aria-expanded={open}
+        aria-label={`Friend requests, ${unread} unread`} className="relative rounded-full p-2 text-slate-400 hover:bg-slate-700/50 hover:text-slate-200">
         <BellIcon className="size-5" />
-        {unread > 0 && <span className="absolute -top-2 -right-2 bg-red-600 text-white font-bold rounded-full min-w-4 px-1 text-[10px]">{unread}</span>}
+        {unread > 0 && <span className="absolute -top-1 -right-1 bg-red-600 text-white font-bold rounded-full min-w-4 px-1 text-[10px]">{unread}</span>}
       </button>
       {open && (
-        <div className="absolute right-0 top-9 z-50 w-72 max-h-80 overflow-y-auto rounded-xl border border-slate-700 bg-slate-800 p-3 shadow-xl">
+        <div className="absolute right-0 top-full z-50 w-72 max-w-[calc(100vw-2rem)] max-h-80 overflow-y-auto rounded-xl border border-slate-700 bg-slate-800 p-3 shadow-xl">
           <h3 className="text-sm font-semibold text-slate-100 mb-3">Friend requests</h3>
           {requests.length === 0 && <p className="text-sm text-slate-400">No pending requests</p>}
           {requests.map((request) => (
@@ -89,6 +91,11 @@ function FriendNotifications() {
               </div>
             </div>
           ))}
+          {preferences && (!preferences.enabled || !endpoint) && (
+            <button disabled={loading} onClick={enable} className="mt-3 w-full rounded-lg bg-cyan-600 px-3 py-2 text-sm font-medium text-white hover:bg-cyan-500 disabled:opacity-50">
+              Enable push notifications
+            </button>
+          )}
         </div>
       )}
     </div>

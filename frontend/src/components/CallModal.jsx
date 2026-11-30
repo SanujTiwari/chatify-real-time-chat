@@ -11,6 +11,7 @@ import {
     MoreVerticalIcon,
     SwitchCameraIcon,
     MonitorUpIcon,
+    ArrowLeftIcon,
 } from "lucide-react";
 import { useCallStore } from "../store/useCallStore";
 import { useChatStore } from "../store/useChatStore";
@@ -48,9 +49,20 @@ function CallModal() {
     const [audioOutput, setAudioOutput] = useState("");
     const [audioBlocked, setAudioBlocked] = useState(false);
     const [now, setNow] = useState(Date.now());
+    const [showControls, setShowControls] = useState(true);
+    const controlsTimeoutRef = useRef(null);
     const localVideoRef = useRef(null);
     const remoteVideoRef = useRef(null);
     const remoteAudioRef = useRef(null);
+
+    // Auto-hide controls after 3 seconds of inactivity in video calls
+    const handleVideoTap = () => {
+        setShowControls(true);
+        clearTimeout(controlsTimeoutRef.current);
+        controlsTimeoutRef.current = setTimeout(() => {
+            setShowControls(false);
+        }, 3000);
+    };
 
     useEffect(() => {
         if (localVideoRef.current && (screenStream || localStream)) {
@@ -115,8 +127,16 @@ function CallModal() {
     }, [call?.status, call?.peerName, call?.callType, pushEndpoint, preferences?.enabled, preferences?.privacy, preferences?.sound, preferences?.videoCalls, preferences?.voiceCalls]);
 
     useEffect(() => {
-        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); setAudioBlocked(false); setMainVideo("remote"); }
+        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); setAudioBlocked(false); setMainVideo("remote"); setShowControls(true); }
     }, [call]);
+
+    useEffect(() => {
+        return () => {
+            if (controlsTimeoutRef.current) {
+                clearTimeout(controlsTimeoutRef.current);
+            }
+        };
+    }, []);
 
     const enableAudio = async () => {
         try {
@@ -183,7 +203,7 @@ function CallModal() {
                         autoPlay
                         playsInline
                         muted
-                        onClick={() => setMainVideo("remote")}
+                        onClick={() => { setMainVideo("remote"); handleVideoTap(); }}
                         onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") setMainVideo("remote"); }}
                         role="button"
                         tabIndex={0}
@@ -200,28 +220,10 @@ function CallModal() {
             )}
 
             {isActive && (
-                <div className="absolute top-5 right-5 z-20">
-                    <button onClick={() => setMenuOpen(!menuOpen)} title="More call options" className="p-2 rounded-full bg-slate-800 text-white"><MoreVerticalIcon /></button>
-                    {menuOpen && (
-                        <div className="absolute right-0 mt-2 w-44 rounded-lg bg-slate-800 border border-slate-700 p-2 text-sm text-white shadow-xl">
-                            <button onClick={() => {
-                                const chat = useChatStore.getState();
-                                if (chat.selectedUser?._id !== call.peerId) {
-                                    const peer = [...chat.allContacts, ...chat.chats].find((user) => user._id === call.peerId);
-                                    chat.setSelectedUser(peer || { _id: call.peerId, fullName: call.peerName, profilePic: call.peerPic });
-                                }
-                                setMenuOpen(false);
-                                setMinimized(true);
-                            }} className="block w-full text-left px-2 py-2 hover:bg-slate-700">Open chat</button>
-                            {isVideoCall && <button onClick={() => { setMenuOpen(false); screenSharing ? stopScreenShare() : startScreenShare(); }} className="block w-full text-left px-2 py-2 hover:bg-slate-700">{screenSharing ? "Stop screen sharing" : "Share screen"}</button>}
-                        </div>
-                    )}
-                    {isActive && isVideoCall && (
-                        <button onClick={switchCamera} title="Switch camera" aria-label="Switch camera"
-                            className="absolute top-5 left-5 z-20 p-2 rounded-full bg-slate-800 text-white">
-                            <SwitchCameraIcon />
-                        </button>
-                    )}
+                <div className="absolute top-5 left-5 z-20 flex items-center gap-3">
+                    <button onClick={() => { setMinimized(true); }} title="Minimize call" className="p-2 rounded-full bg-slate-800 text-white hover:bg-slate-700">
+                        <ArrowLeftIcon className="size-5" />
+                    </button>
                 </div>
             )}
 
@@ -244,7 +246,7 @@ function CallModal() {
 
             {/* Local preview (video calls) */}
             {isVideoCall && localStream && (
-                <div onClick={() => setMainVideo("local")} role="button" tabIndex={0}
+                <div onClick={() => { setMainVideo("local"); handleVideoTap(); }} role="button" tabIndex={0}
                     onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") setMainVideo("local"); }}
                     aria-label="Show your video in main view"
                     className={isActive && mainVideo === "local"
@@ -266,7 +268,7 @@ function CallModal() {
             )}
 
             {/* Controls */}
-            <div className="relative z-10 w-full max-w-md">
+            <div className={`relative z-10 w-full max-w-md transition-all duration-300 ${isActive && isVideoCall && !showControls ? 'opacity-0 pointer-events-none' : 'opacity-100'}`} onClick={handleVideoTap}>
                 {isIncoming ? (
                     <div className="flex items-center justify-center gap-10">
                         <button
