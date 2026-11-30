@@ -46,6 +46,7 @@ let boundSocket = null;
 let displayStream = null;
 let signalQueue = Promise.resolve();
 let mediaRequestPending = false;
+let videoChangePending = false;
 
 const generateCallId = () => {
   try {
@@ -108,6 +109,7 @@ export const useCallStore = create((set, get) => ({
   cameraEnabled: true,
   screenSharing: false,
   screenStream: null,
+  facingMode: "user",
   connectionState: "new",
 
   receiveIncoming: ({ callId, callType, from, fromName, fromPic }) => {
@@ -179,6 +181,13 @@ export const useCallStore = create((set, get) => ({
       toast.error("User is offline");
       get().cleanupCall();
     });
+
+    socket.on("call:error", ({ callId, message }) => {
+      if (get().call?.callId !== callId) return;
+      toast.error(message || "Could not start the call.");
+      get().cleanupCall();
+    });
+    socket.on("call:history-error", () => toast.error("Could not save call history."));
 
     socket.on("call:ended", ({ callId, reason }) => {
       if (get().call?.callId !== callId) return;
@@ -413,26 +422,76 @@ export const useCallStore = create((set, get) => ({
     set({ cameraEnabled: !cameraEnabled });
   },
 
+  switchCamera: async () => {
+    const { call, localStream, facingMode } = get();
+    if (!call || call.callType !== "video" || !localStream || !peerConnection || videoChangePending) return;
+    const pc = peerConnection;
+    const oldTrack = localStream.getVideoTracks()[0];
+    if (!oldTrack) return toast.error("No camera is available to switch.");
+    videoChangePending = true;
+    let stream;
+    try {
+      const nextMode = facingMode === "user" ? "environment" : "user";
+      const currentDevice = oldTrack.getSettings().deviceId;
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const otherCamera = devices.find((device) => device.kind === "videoinput" && device.deviceId && device.deviceId !== currentDevice);
+      const video = otherCamera
+        ? { deviceId: { exact: otherCamera.deviceId } }
+        : { facingMode: { exact: nextMode } };
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+      const track = stream.getVideoTracks()[0];
+      if (!track) throw new Error("No camera track returned");
+      if (get().call?.callId !== call.callId || peerConnection !== pc) {
+        stopStream(stream);
+        return;
+      }
+      track.enabled = get().cameraEnabled;
+      if (!get().screenSharing) {
+        const sender = pc.getSenders().find((item) => item.track === oldTrack);
+        if (!sender) throw new Error("Camera sender not found");
+        await sender.replaceTrack(track);
+      }
+      if (get().call?.callId !== call.callId || peerConnection !== pc) {
+        stopStream(stream);
+        return;
+      }
+      localStream.removeTrack(oldTrack);
+      localStream.addTrack(track);
+      oldTrack.stop();
+      set({ localStream: new MediaStream(localStream.getTracks()), facingMode: track.getSettings().facingMode || nextMode });
+    } catch (error) {
+      stopStream(stream);
+      console.error("Could not switch camera:", error);
+      toast.error("Could not switch cameras. Another camera may not be available.");
+    } finally {
+      videoChangePending = false;
+      if (displayStream?.getVideoTracks()[0]?.readyState === "ended") get().stopScreenShare();
+    }
+  },
+
   startScreenShare: async () => {
     const { call } = get();
-    if (!call || call.callType !== "video" || !peerConnection || !navigator.mediaDevices?.getDisplayMedia) {
-      return toast.error("Screen sharing requires a supported browser and a video call.");
+    if (!call || call.callType !== "video" || !peerConnection || videoChangePending || get().screenSharing) return;
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      return toast.error("Screen sharing is not supported by this browser. Try a supported desktop or mobile browser over HTTPS.");
     }
+    videoChangePending = true;
+    const pc = peerConnection;
     let stream;
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-      if (get().call?.callId !== call.callId || !peerConnection) {
+      if (get().call?.callId !== call.callId || peerConnection !== pc) {
         stopStream(stream);
         return;
       }
       const track = stream.getVideoTracks()[0];
-      const sender = peerConnection.getSenders().find((item) => item.track?.kind === "video");
+      const sender = pc.getSenders().find((item) => item.track?.kind === "video");
       if (!track || !sender) {
         stopStream(stream);
         return toast.error("Could not share the screen in this call.");
       }
       await sender.replaceTrack(track);
-      if (get().call?.callId !== call.callId) {
+      if (get().call?.callId !== call.callId || peerConnection !== pc) {
         stopStream(stream);
         return;
       }
@@ -443,13 +502,19 @@ export const useCallStore = create((set, get) => ({
       stopStream(stream);
       console.error("Screen sharing failed:", error);
       toast.error("Could not share the screen.");
+    } finally {
+      videoChangePending = false;
+      if (displayStream?.getVideoTracks()[0]?.readyState === "ended") get().stopScreenShare();
     }
   },
 
   stopScreenShare: async () => {
+    if (videoChangePending) return;
     const stream = displayStream;
-    displayStream = null;
     if (!stream) return;
+    videoChangePending = true;
+    displayStream = null;
+    const callId = get().call?.callId;
     const screenTrack = stream.getVideoTracks()[0];
     if (screenTrack) screenTrack.onended = null;
     try {
@@ -460,7 +525,8 @@ export const useCallStore = create((set, get) => ({
       toast.error("Could not restore the camera.");
     } finally {
       stopStream(stream);
-      set({ screenSharing: false, screenStream: null });
+      if (get().call?.callId === callId) set({ screenSharing: false, screenStream: null });
+      videoChangePending = false;
     }
   },
 
@@ -493,6 +559,7 @@ export const useCallStore = create((set, get) => ({
       cameraEnabled: true,
       screenSharing: false,
       screenStream: null,
+      facingMode: "user",
       connectionState: "new",
     });
   },
@@ -536,6 +603,7 @@ function createPeerConnection(callId, peerId, set, get, iceServers) {
     const { call } = get();
     if (!call) return;
     if (state === "connected") {
+      socket?.emit("call:connected", { callId });
       if (ringTimeout) {
         clearTimeout(ringTimeout);
         ringTimeout = null;

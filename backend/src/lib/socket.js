@@ -6,6 +6,7 @@ import { socketAuthMiddleware } from "../middleware/socket.auth.middleware.js";
 import { corsOriginCallback } from "./cors.js";
 import { areFriends } from "../models/Friendship.js";
 import { hasPushRecipient, sendPush, validPushEndpoint } from "./push.js";
+import CallRecord from "../models/CallRecord.js";
 
 const app = express();
 const server = http.createServer(app);
@@ -82,26 +83,61 @@ const userCall = new Map();
 
 const isBusy = (userId) => userCall.has(userId);
 
+const historyError = (call, error) => {
+  console.error("Could not save call history:", error);
+  io.to(call.caller).emit("call:history-error");
+  io.to(call.callee).emit("call:history-error");
+};
+
+const historyChanged = (call) => {
+  io.to(call.caller).emit("call:history");
+  io.to(call.callee).emit("call:history");
+};
+
+const updateHistory = (callId, call, fields) => {
+  call.historyQueue = (call.historyQueue || call.saved).then(async (saved) => {
+    if (saved === false) return false;
+    await CallRecord.updateOne({ callId }, { $set: fields });
+    historyChanged(call);
+    return true;
+  }).catch((error) => { historyError(call, error); return true; });
+};
+
+const recordAttempt = (callId, caller, callee, callType, outcome) => {
+  const call = { caller, callee };
+  const now = new Date();
+  CallRecord.create({ callId, caller, callee, callType, outcome, startedAt: now, endedAt: now })
+    .then(() => historyChanged(call)).catch((error) => historyError(call, error));
+};
+
 const registerCall = (callId, callerId, calleeId, callerSocket, incoming) => {
   const timeout = setTimeout(() => {
-    const call = clearCall(callId);
+    const call = clearCall(callId, "missed");
     if (!call) return;
     io.to(call.caller).emit("call:ended", { callId, reason: "timeout" });
     io.to(call.callee).emit("call:ended", { callId, reason: "timeout" });
   }, 45000);
   timeout.unref();
-  activeCalls.set(callId, { caller: callerId, callee: calleeId, callerSocket, calleeSocket: null, incoming, timeout });
+  const startedAt = new Date();
+  const call = { caller: callerId, callee: calleeId, callerSocket, calleeSocket: null, incoming, timeout, startedAt };
+  call.saved = CallRecord.create({
+    callId, caller: callerId, callee: calleeId, callType: incoming.callType, startedAt, outcome: "ringing",
+  }).then(() => { historyChanged(call); return true; }).catch((error) => { historyError(call, error); return false; });
+  activeCalls.set(callId, call);
   userCall.set(callerId, callId);
   userCall.set(calleeId, callId);
 };
 
-const clearCall = (callId) => {
+const clearCall = (callId, outcome = "failed") => {
   const call = activeCalls.get(callId);
   if (!call) return null;
   clearTimeout(call.timeout);
   activeCalls.delete(callId);
   if (userCall.get(call.caller) === callId) userCall.delete(call.caller);
   if (userCall.get(call.callee) === callId) userCall.delete(call.callee);
+  updateHistory(callId, call, { outcome: call.connectedAt ? "completed" : outcome,
+    endedAt: new Date(), ...(call.acceptedAt && { acceptedAt: call.acceptedAt }),
+    ...(call.connectedAt && { connectedAt: call.connectedAt }) });
   return call;
 };
 
@@ -185,13 +221,16 @@ io.on("connection", (socket) => {
     }
     if (!socket.connected) return;
 
+    if (activeCalls.has(callId)) return socket.emit("call:busy", { callId, to });
     if (isBusy(userId) || isBusy(to)) {
+      recordAttempt(callId, userId, to, callType, "busy");
       return socket.emit("call:busy", { callId, to });
     }
     const online = isUserOnline(to);
     if (!online) {
       try {
         if (!await hasPushRecipient(to, callType === "video" ? "videoCalls" : "voiceCalls")) {
+          recordAttempt(callId, userId, to, callType, "unavailable");
           return socket.emit("call:unavailable", { callId, to });
         }
       } catch (error) {
@@ -200,7 +239,11 @@ io.on("connection", (socket) => {
       }
     }
     if (!socket.connected) return;
-    if (isBusy(userId) || isBusy(to)) return socket.emit("call:busy", { callId, to });
+    if (activeCalls.has(callId)) return socket.emit("call:busy", { callId, to });
+    if (isBusy(userId) || isBusy(to)) {
+      recordAttempt(callId, userId, to, callType, "busy");
+      return socket.emit("call:busy", { callId, to });
+    }
 
     const incoming = {
       callId,
@@ -210,6 +253,12 @@ io.on("connection", (socket) => {
       fromPic: socket.user.profilePic || "",
     };
     registerCall(callId, userId, to, socket.id, incoming);
+    const saved = await activeCalls.get(callId).saved;
+    if (!saved) {
+      clearCall(callId);
+      return socket.emit("call:error", { callId, message: "Could not save call history. Please try again." });
+    }
+    if (!activeCalls.has(callId)) return;
     io.to(to).emit("call:incoming", incoming);
     notifyIncomingCall(activeCalls.get(callId));
   });
@@ -230,6 +279,8 @@ io.on("connection", (socket) => {
       return;
     }
     call.calleeSocket = socket.id;
+    call.acceptedAt = new Date();
+    updateHistory(callId, call, { acceptedAt: call.acceptedAt });
     clearTimeout(call.timeout);
     call.timeout = null;
     socket.to(userId).emit("call:answered-elsewhere", { callId });
@@ -240,7 +291,7 @@ io.on("connection", (socket) => {
     if (!isValidId(to) || !isValidCallId(callId)) return;
     const call = activeCalls.get(callId);
     if (!call || call.callee !== userId || call.caller !== to || call.calleeSocket) return;
-    clearCall(callId);
+    clearCall(callId, "rejected");
     io.to(call.callerSocket).emit("call:rejected", { callId, from: userId });
     socket.to(userId).emit("call:ended", { callId, from: userId, reason: "declined" });
   });
@@ -252,12 +303,22 @@ io.on("connection", (socket) => {
     if (socket.id !== (call.caller === userId ? call.callerSocket : call.calleeSocket)) return;
     const other = call.caller === userId ? call.callee : call.caller;
     if (other === to) {
-      clearCall(callId);
+      clearCall(callId, call.calleeSocket ? "failed" : reason === "timeout" ? "missed" : "cancelled");
       io.to(to).emit("call:ended", {
         callId,
         from: userId,
         reason: typeof reason === "string" ? reason.slice(0, 40) : "ended",
       });
+    }
+  });
+
+  socket.on("call:connected", ({ callId } = {}) => {
+    const call = activeCalls.get(callId);
+    if (!call || !call.calleeSocket ||
+        socket.id !== (call.caller === userId ? call.callerSocket : call.callee === userId ? call.calleeSocket : null)) return;
+    if (!call.connectedAt) {
+      call.connectedAt = new Date();
+      updateHistory(callId, call, { connectedAt: call.connectedAt });
     }
   });
 
@@ -284,7 +345,7 @@ io.on("connection", (socket) => {
     const callId = userCall.get(userId);
     const call = activeCalls.get(callId);
     if (call && (socket.id === call.callerSocket || socket.id === call.calleeSocket)) {
-      clearCall(callId);
+      clearCall(callId, call.calleeSocket ? "failed" : "missed");
       const other = call.caller === userId ? call.callee : call.caller;
       io.to(other).emit("call:ended", { callId, from: userId, reason: "disconnected" });
       socket.to(userId).emit("call:ended", { callId, from: userId, reason: "disconnected" });

@@ -17,10 +17,41 @@ export const useChatStore = create((set, get) => ({
   ownerId: null,
   selectionVersion: 0,
   deletedMessageIds: [],
+  receipts: {},
+  chatVisible: false,
 
   resetForUser: (ownerId) => {
     if (get().ownerId === ownerId) return;
-    set((state) => ({ ownerId, allContacts: [], chats: [], messages: [], selectedUser: null, typingUsers: {}, chatTheme: "cyan", chatWallpaper: "", deletedMessageIds: [], selectionVersion: state.selectionVersion + 1 }));
+    set((state) => ({ ownerId, allContacts: [], chats: [], messages: [], selectedUser: null, typingUsers: {}, chatTheme: "cyan", chatWallpaper: "", deletedMessageIds: [], receipts: {}, chatVisible: false, selectionVersion: state.selectionVersion + 1 }));
+  },
+
+  acknowledgeMessages: async (ids, read) => {
+    try {
+      for (let i = 0; i < ids.length; i += 100) {
+        await axiosInstance.post("/messages/receipts", { ids: ids.slice(i, i + 100), read });
+      }
+    } catch (error) {
+      console.error("Could not update message receipts:", error);
+      toast.error("Could not update message receipts. They will retry when you reconnect.");
+    }
+  },
+  syncDelivery: async () => {
+    try {
+      const { data } = await axiosInstance.get("/messages/receipts/pending");
+      await get().acknowledgeMessages(data.map((message) => message._id), false);
+      get().markOpenChatRead();
+    } catch (error) {
+      console.error("Could not sync message receipts:", error);
+      toast.error("Could not sync message receipts.");
+    }
+  },
+  markOpenChatRead: () => {
+    const { chatVisible, messages, selectedUser } = get();
+    const userId = useAuthStore.getState().authUser?._id;
+    if (!chatVisible || document.hidden || !selectedUser || !userId) return;
+    const ids = messages.filter((message) => message.receiverId === userId && !message.readAt && !message.isOptimistic)
+      .map((message) => message._id);
+    if (ids.length) get().acknowledgeMessages(ids, true);
   },
 
   getChatSettings: async (userId) => {
@@ -95,7 +126,13 @@ export const useChatStore = create((set, get) => ({
     try {
       const res = await axiosInstance.get(`/messages/${userId}`);
       if (get().ownerId === ownerId && get().selectionVersion === selectionVersion && get().selectedUser?._id === userId) {
-        set((state) => ({ messages: res.data.filter((message) => !state.deletedMessageIds.includes(message._id)) }));
+        set((state) => {
+          const loaded = res.data.filter((message) => !state.deletedMessageIds.includes(message._id))
+            .map((message) => ({ ...message, ...state.receipts[message._id] }));
+          const ids = new Set(loaded.map((message) => message._id));
+          return { messages: [...loaded, ...state.messages.filter((message) => !ids.has(message._id))] };
+        });
+        get().markOpenChatRead();
       }
     } catch (error) {
       toast.error(error.response?.data?.message || "Something went wrong");
@@ -134,7 +171,7 @@ export const useChatStore = create((set, get) => ({
         if (withoutOptimistic.some((m) => m._id === res.data._id)) {
           return { messages: withoutOptimistic };
         }
-        return { messages: [...withoutOptimistic, res.data] };
+        return { messages: [...withoutOptimistic, { ...res.data, ...state.receipts[res.data._id] }] };
       });
     } catch (error) {
       // remove optimistic message on failure (again against live state)
@@ -163,10 +200,13 @@ export const useChatStore = create((set, get) => ({
     const socket = useAuthStore.getState().socket;
     if (!socket) return;
 
+    socket.on("connect", get().syncDelivery);
+    if (socket.connected) get().syncDelivery();
     socket.on("newMessage", (newMessage) => {
       const { selectedUser } = get();
       const { authUser } = useAuthStore.getState();
       if (!authUser) return;
+      if (newMessage.receiverId === authUser._id) get().acknowledgeMessages([newMessage._id], false);
 
       // Always refresh chats list so sidebar updates in real-time
       get().getMyChatPartners();
@@ -185,7 +225,19 @@ export const useChatStore = create((set, get) => ({
       if (get().messages.some((m) => m._id === newMessage._id)) return;
 
       set((state) => ({ messages: [...state.messages, newMessage] }));
+      get().markOpenChatRead();
 
+    });
+
+    socket.on("messageReceipt", ({ messageId, deliveredAt, readAt }) => {
+      set((state) => {
+        const previous = state.receipts[messageId] || {};
+        const receipt = { deliveredAt: previous.deliveredAt || deliveredAt, readAt: previous.readAt || readAt };
+        return {
+          receipts: { ...state.receipts, [messageId]: receipt },
+          messages: state.messages.map((message) => message._id === messageId ? { ...message, ...receipt } : message),
+        };
+      });
     });
 
     socket.on("typing", ({ senderId }) => {
@@ -225,6 +277,8 @@ export const useChatStore = create((set, get) => ({
     const socket = useAuthStore.getState().socket;
     if (socket) {
       socket.off("newMessage");
+      socket.off("connect", get().syncDelivery);
+      socket.off("messageReceipt");
       socket.off("typing");
       socket.off("stopTyping");
       socket.off("messageReaction");

@@ -12,6 +12,41 @@ const PUBLIC_USER_FIELDS = "fullName username email profilePic bio createdAt";
 
 const isValidId = (id) => mongoose.isValidObjectId(id);
 
+export const getPendingReceipts = async (req, res) => {
+  try {
+    const messages = await Message.find({ receiverId: req.user._id, deliveredAt: null }).lean();
+    res.json(messages);
+  } catch (error) {
+    console.error("Could not load pending messages:", error);
+    res.status(500).json({ message: "Could not load pending messages." });
+  }
+};
+
+export const acknowledgeMessages = async (req, res) => {
+  const { ids, read } = req.body;
+  if (!Array.isArray(ids) || ids.length > 100 || !ids.every(isValidId) || typeof read !== "boolean") {
+    return res.status(400).json({ message: "Invalid message receipt." });
+  }
+  try {
+    const now = new Date();
+    for (const id of new Set(ids)) {
+      const filter = { _id: id, receiverId: req.user._id, [read ? "readAt" : "deliveredAt"]: null };
+      const update = read
+        ? [{ $set: { deliveredAt: { $ifNull: ["$deliveredAt", now] }, readAt: now } }]
+        : { $set: { deliveredAt: now } };
+      const message = await Message.findOneAndUpdate(filter, update, { new: true });
+      if (!message) continue;
+      const receipt = { messageId: String(message._id), deliveredAt: message.deliveredAt, readAt: message.readAt };
+      io.to(String(message.senderId)).emit("messageReceipt", receipt);
+      io.to(String(message.receiverId)).emit("messageReceipt", receipt);
+    }
+    res.sendStatus(204);
+  } catch (error) {
+    console.error("Could not acknowledge messages:", error);
+    res.status(500).json({ message: "Could not acknowledge messages." });
+  }
+};
+
 // Ids of every user the logged-in user has exchanged messages with.
 const getChatPartnerIds = async (loggedInUserId) => {
   const messages = await Message.find({

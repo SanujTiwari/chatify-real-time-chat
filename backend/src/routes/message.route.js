@@ -8,6 +8,8 @@ import {
   getChatSettings,
   updateChatSettings,
   deleteMessage,
+  getPendingReceipts,
+  acknowledgeMessages,
 } from "../controllers/message.controller.js";
 import { protectRoute } from "../middleware/auth.middleware.js";
 import { arcjetProtection } from "../middleware/arcjet.middleware.js";
@@ -20,6 +22,8 @@ router.use(arcjetProtection, protectRoute);
 
 router.get("/contacts", getAllContacts);
 router.get("/chats", getChatPartners);
+router.get("/receipts/pending", getPendingReceipts);
+router.post("/receipts", acknowledgeMessages);
 router.get("/settings/:id", getChatSettings);
 router.put("/settings/:id", updateChatSettings);
 router.delete("/message/:id", deleteMessage);

@@ -1,19 +1,17 @@
 import { useState, useEffect, useLayoutEffect } from "react";
-import { SearchIcon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, MessageSquarePlusIcon, SearchIcon, XIcon } from "lucide-react";
 import { useChatStore } from "../store/useChatStore";
 import { useAuthStore } from "../store/useAuthStore";
 
 import BorderAnimatedContainer from "../components/BorderAnimatedContainer";
 import ProfileHeader from "../components/ProfileHeader";
-import ActiveTabSwitch from "../components/ActiveTabSwitch";
 import ChatsList from "../components/ChatsList";
 import ContactList from "../components/ContactList";
 import ChatContainer from "../components/ChatContainer";
 import NoConversationPlaceholder from "../components/NoConversationPlaceholder";
 
 function ChatPage() {
-  const { activeTab, selectedUser, subscribeToMessages, unsubscribeFromMessages, resetForUser } = useChatStore();
-  const socket = useAuthStore((state) => state.socket);
+  const { activeTab, setActiveTab, selectedUser, resetForUser } = useChatStore();
   const userId = useAuthStore((state) => state.authUser?._id);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -25,15 +23,10 @@ function ChatPage() {
     setSearchQuery("");
   }, [activeTab]);
 
-  useEffect(() => {
-    subscribeToMessages();
-    return () => unsubscribeFromMessages();
-  }, [socket, subscribeToMessages, unsubscribeFromMessages]);
-
   return (
     /* Full viewport height on mobile (respects browser chrome);
        definite, centered height on desktop so the card never collapses */
-    <div className="w-full h-dvh-safe md:h-[85vh] md:max-h-[860px] md:max-w-6xl flex flex-col md:p-4 pt-safe pb-safe px-safe">
+    <div className="w-full h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] md:h-[calc(85vh-4rem)] md:max-h-[796px] md:max-w-6xl flex flex-col md:p-4 pt-safe px-safe">
       <BorderAnimatedContainer>
         <div className="flex w-full h-full">
 
@@ -48,7 +41,14 @@ function ChatPage() {
             `}
           >
             <ProfileHeader />
-            <ActiveTabSwitch />
+            <div className="flex items-center justify-between px-4 py-3">
+              <h1 className="font-semibold text-slate-100">{activeTab === "chats" ? "Chats" : "New chat"}</h1>
+              <button onClick={() => setActiveTab(activeTab === "chats" ? "contacts" : "chats")}
+                aria-label={activeTab === "chats" ? "New chat" : "Back to chats"} title={activeTab === "chats" ? "New chat" : "Back to chats"}
+                className="rounded-full p-2 text-cyan-400 hover:bg-slate-700">
+                {activeTab === "chats" ? <MessageSquarePlusIcon className="size-5" /> : <ArrowLeftIcon className="size-5" />}
+              </button>
+            </div>
 
             {/* Search Bar */}
             <div className="px-4 pb-3">

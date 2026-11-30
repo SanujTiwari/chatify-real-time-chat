@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import mongoose from "mongoose";
 import router from "../src/routes/friend.route.js";
-import { getMessagesByUserId, sendMessage, deleteMessage, updateChatSettings } from "../src/controllers/message.controller.js";
+import { getMessagesByUserId, sendMessage, deleteMessage, updateChatSettings, acknowledgeMessages } from "../src/controllers/message.controller.js";
 import Friendship from "../src/models/Friendship.js";
 import User from "../src/models/User.js";
 import Message from "../src/models/Message.js";
@@ -17,6 +17,38 @@ const response = () => ({
   statusCode: 200,
   status(code) { this.statusCode = code; return this; },
   json(body) { this.body = body; return this; },
+  sendStatus(code) { this.statusCode = code; return this; },
+});
+
+test("receipts are limited to the recipient and cannot downgrade read messages", async (t) => {
+  const alice = new mongoose.Types.ObjectId();
+  const bob = new mongoose.Types.ObjectId();
+  const id = new mongoose.Types.ObjectId();
+  const message = { _id: id, senderId: alice, receiverId: bob, deliveredAt: null, readAt: null };
+  const events = [];
+  t.mock.method(Message, "findOneAndUpdate", async (filter, update) => {
+    if (String(filter._id) !== String(id) || String(filter.receiverId) !== String(bob) ||
+        (Object.hasOwn(filter, "readAt") && message.readAt) ||
+        (Object.hasOwn(filter, "deliveredAt") && message.deliveredAt)) return null;
+    if (Array.isArray(update)) {
+      message.deliveredAt ||= update[0].$set.readAt;
+      message.readAt = update[0].$set.readAt;
+    } else message.deliveredAt = update.$set.deliveredAt;
+    return { ...message };
+  });
+  t.mock.method(io, "to", (recipient) => ({ emit(event, data) { events.push({ recipient, event, data }); } }));
+  const request = (user, read) => ({ user: { _id: user }, body: { ids: [String(id)], read } });
+  await acknowledgeMessages(request(alice, true), response());
+  assert.equal(message.readAt, null);
+  assert.equal(events.length, 0);
+  await acknowledgeMessages(request(bob, true), response());
+  assert.ok(message.deliveredAt);
+  assert.ok(message.readAt);
+  assert.equal(events.length, 2);
+  await acknowledgeMessages(request(bob, false), response());
+  await acknowledgeMessages(request(bob, true), response());
+  assert.equal(events.length, 2);
+  assert.equal(events[0].data.readAt, message.readAt);
 });
 
 test("exact username or email lookup returns the matching user and relationship status", async (t) => {

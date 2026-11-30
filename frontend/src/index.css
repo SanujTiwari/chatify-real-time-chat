@@ -2,6 +2,52 @@
 @tailwind components;
 @tailwind utilities;
 
+:root, [data-theme="dark"] {
+  --chatify-slate-50: 248 250 252;
+  --chatify-slate-100: 241 245 249;
+  --chatify-slate-200: 226 232 240;
+  --chatify-slate-300: 203 213 225;
+  --chatify-slate-400: 148 163 184;
+  --chatify-slate-500: 100 116 139;
+  --chatify-slate-600: 71 85 105;
+  --chatify-slate-700: 51 65 85;
+  --chatify-slate-800: 30 41 59;
+  --chatify-slate-900: 15 23 42;
+  --chatify-slate-950: 2 6 23;
+  --chatify-cyan-300: 103 232 249;
+  --chatify-cyan-400: 34 211 238;
+  --chatify-red-300: 252 165 165;
+  --chatify-red-400: 248 113 113;
+  --chatify-emerald-400: 52 211 153;
+  --chatify-pink-400: 244 114 182;
+  --chatify-violet-400: 167 139 250;
+  --chatify-amber-300: 252 211 77;
+  --chatify-border-surface: #172033;
+}
+
+[data-theme="light"] {
+  --chatify-slate-50: 2 6 23;
+  --chatify-slate-100: 15 23 42;
+  --chatify-slate-200: 30 41 59;
+  --chatify-slate-300: 51 65 85;
+  --chatify-slate-400: 51 65 85;
+  --chatify-slate-500: 71 85 105;
+  --chatify-slate-600: 71 85 105;
+  --chatify-slate-700: 203 213 225;
+  --chatify-slate-800: 241 245 249;
+  --chatify-slate-900: 248 250 252;
+  --chatify-slate-950: 255 255 255;
+  --chatify-cyan-300: 21 94 117;
+  --chatify-cyan-400: 14 116 144;
+  --chatify-red-300: 185 28 28;
+  --chatify-red-400: 185 28 28;
+  --chatify-emerald-400: 4 120 87;
+  --chatify-pink-400: 190 24 93;
+  --chatify-violet-400: 109 40 217;
+  --chatify-amber-300: 146 64 14;
+  --chatify-border-surface: #f8fafc;
+}
+
 @property --border-angle {
   inherits: false;
   initial-value: 0deg;

@@ -37,6 +37,10 @@ const userSchema = new mongoose.Schema(
       default: "",
       maxlength: 150,
     },
+    statusPrivacy: {
+      mode: { type: String, enum: ["contacts", "except", "only"], default: "contacts" },
+      users: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+    },
     otp: { type: String },
     otpExpires: { type: Date },
     isVerified: {

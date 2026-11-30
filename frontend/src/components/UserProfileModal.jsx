@@ -26,7 +26,7 @@ function UserProfileModal({ user, onClose }) {
                     <h2 className="text-slate-100 font-semibold text-base">Profile Info</h2>
                     <button
                         onClick={onClose}
-                        className="p-1.5 rounded-full hover:bg-slate-700/60 text-slate-400 hover:text-white transition-all"
+                        className="p-1.5 rounded-full hover:bg-slate-700/60 text-slate-400 hover:text-slate-100 transition-all"
                     >
                         <XIcon className="size-5" />
                     </button>

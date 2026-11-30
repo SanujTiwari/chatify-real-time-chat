@@ -9,6 +9,8 @@ import {
     LoaderIcon,
     Volume2Icon,
     MoreVerticalIcon,
+    SwitchCameraIcon,
+    MonitorUpIcon,
 } from "lucide-react";
 import { useCallStore } from "../store/useCallStore";
 import { useChatStore } from "../store/useChatStore";
@@ -32,6 +34,7 @@ function CallModal() {
         endCall,
         toggleMic,
         toggleCamera,
+        switchCamera,
         startScreenShare,
         stopScreenShare,
         screenSharing,
@@ -41,7 +44,7 @@ function CallModal() {
 
     const [minimized, setMinimized] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
-    const [mirrorPreview, setMirrorPreview] = useState(true);
+    const [mainVideo, setMainVideo] = useState("remote");
     const [audioOutput, setAudioOutput] = useState("");
     const [audioBlocked, setAudioBlocked] = useState(false);
     const [now, setNow] = useState(Date.now());
@@ -112,7 +115,7 @@ function CallModal() {
     }, [call?.status, call?.peerName, call?.callType, pushEndpoint, preferences?.enabled, preferences?.privacy, preferences?.sound, preferences?.videoCalls, preferences?.voiceCalls]);
 
     useEffect(() => {
-        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); setAudioBlocked(false); setMirrorPreview(true); }
+        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); setAudioBlocked(false); setMainVideo("remote"); }
     }, [call]);
 
     const enableAudio = async () => {
@@ -144,7 +147,7 @@ function CallModal() {
 
     if (minimized) {
         return (
-            <div className="fixed top-3 right-3 z-[100] bg-slate-800 border border-slate-600 rounded-xl p-3 shadow-xl flex items-center gap-3">
+            <div data-theme="dark" className="fixed top-3 right-3 z-[100] bg-slate-800 border border-slate-600 rounded-xl p-3 shadow-xl flex items-center gap-3">
                 <audio ref={remoteAudioRef} autoPlay />
                 <span className="text-sm text-slate-100">Call with {call.peerName}</span>
                 {audioBlocked && <button onClick={enableAudio} className="text-amber-300 text-sm">Enable audio</button>}
@@ -171,7 +174,7 @@ function CallModal() {
                 : "Connecting…";
 
     return (
-        <div className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex flex-col items-center justify-between p-6 pt-safe pb-safe">
+        <div data-theme="dark" className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex flex-col items-center justify-between p-6 pt-safe pb-safe">
             {/* Video surfaces (active video call) */}
             {isActive && isVideoCall && (
                 <>
@@ -180,9 +183,16 @@ function CallModal() {
                         autoPlay
                         playsInline
                         muted
-                        className="absolute inset-0 w-full h-full object-cover"
+                        onClick={() => setMainVideo("remote")}
+                        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") setMainVideo("remote"); }}
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Show friend's video in main view"
+                        className={mainVideo === "remote"
+                            ? "absolute inset-0 w-full h-full object-contain bg-slate-950"
+                            : "absolute bottom-28 right-4 z-20 w-28 h-40 md:w-36 md:h-48 rounded-2xl object-cover bg-slate-900 border border-slate-600 cursor-pointer"}
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-slate-950/50" />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-slate-950/50" />
                 </>
             )}
             {isActive && remoteStream && (
@@ -204,8 +214,13 @@ function CallModal() {
                                 setMinimized(true);
                             }} className="block w-full text-left px-2 py-2 hover:bg-slate-700">Open chat</button>
                             {isVideoCall && <button onClick={() => { setMenuOpen(false); screenSharing ? stopScreenShare() : startScreenShare(); }} className="block w-full text-left px-2 py-2 hover:bg-slate-700">{screenSharing ? "Stop screen sharing" : "Share screen"}</button>}
-                            {isVideoCall && <button onClick={() => { setMirrorPreview(!mirrorPreview); setMenuOpen(false); }} className="block w-full text-left px-2 py-2 hover:bg-slate-700">{mirrorPreview ? "Unmirror preview" : "Mirror preview"}</button>}
                         </div>
+                    )}
+                    {isActive && isVideoCall && (
+                        <button onClick={switchCamera} title="Switch camera" aria-label="Switch camera"
+                            className="absolute top-5 left-5 z-20 p-2 rounded-full bg-slate-800 text-white">
+                            <SwitchCameraIcon />
+                        </button>
                     )}
                 </div>
             )}
@@ -229,13 +244,18 @@ function CallModal() {
 
             {/* Local preview (video calls) */}
             {isVideoCall && localStream && (
-                <div className="absolute bottom-28 right-4 z-10 w-28 h-40 md:w-36 md:h-48 rounded-2xl overflow-hidden border border-slate-600/60 shadow-2xl bg-slate-900">
+                <div onClick={() => setMainVideo("local")} role="button" tabIndex={0}
+                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") setMainVideo("local"); }}
+                    aria-label="Show your video in main view"
+                    className={isActive && mainVideo === "local"
+                        ? "absolute inset-0 z-[1] bg-slate-950"
+                        : "absolute bottom-28 right-4 z-20 w-28 h-40 md:w-36 md:h-48 rounded-2xl overflow-hidden border border-slate-600/60 shadow-2xl bg-slate-900 cursor-pointer"}>
                     <video
                         ref={localVideoRef}
                         autoPlay
                         playsInline
                         muted
-                        className={`size-full object-cover ${!screenSharing && mirrorPreview ? "-scale-x-100" : ""} ${cameraEnabled || screenSharing ? "" : "opacity-30"}`}
+                        className={`size-full ${isActive && mainVideo === "local" ? "object-contain" : "object-cover"} ${cameraEnabled || screenSharing ? "" : "opacity-30"}`}
                     />
                     {!cameraEnabled && !screenSharing && (
                         <div className="absolute inset-0 flex items-center justify-center">
@@ -299,6 +319,14 @@ function CallModal() {
                                             }`}
                                     >
                                         {cameraEnabled ? <VideoIcon className="size-6" /> : <VideoOffIcon className="size-6" />}
+                                    </button>
+                                )}
+                                {isVideoCall && (
+                                    <button onClick={screenSharing ? stopScreenShare : startScreenShare}
+                                        title={screenSharing ? "Stop screen sharing" : "Share screen"}
+                                        aria-label={screenSharing ? "Stop screen sharing" : "Share screen"}
+                                        className={`p-4 rounded-full ${screenSharing ? "bg-cyan-600" : "bg-slate-700/80 hover:bg-slate-600"} text-slate-100`}>
+                                        <MonitorUpIcon className="size-6" />
                                     </button>
                                 )}
                             </>

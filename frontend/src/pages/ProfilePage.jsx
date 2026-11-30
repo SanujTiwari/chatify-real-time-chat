@@ -5,13 +5,20 @@ import {
     UserIcon, MailIcon, FileTextIcon, XIcon
 } from "lucide-react";
 import { useAuthStore } from "../store/useAuthStore";
+import { useThemeStore } from "../store/useThemeStore";
 import NotificationSettings from "../components/NotificationSettings";
+import toast from "react-hot-toast";
 
 function ProfilePage() {
     const { authUser, updateProfile } = useAuthStore();
+    const { theme, setTheme } = useThemeStore();
     const navigate = useNavigate();
 
-    const [selectedImg, setSelectedImg] = useState(null);
+    const [cropImage, setCropImage] = useState(null);
+    const [cropSize, setCropSize] = useState(null);
+    const [zoom, setZoom] = useState(1);
+    const [cropX, setCropX] = useState(50);
+    const [cropY, setCropY] = useState(50);
     const [isEditingName, setIsEditingName] = useState(false);
     const [isEditingBio, setIsEditingBio] = useState(false);
     const [fullName, setFullName] = useState(authUser?.fullName || "");
@@ -22,18 +29,42 @@ function ProfilePage() {
 
     const fileInputRef = useRef(null);
 
-    const handleImageUpload = async (e) => {
+    const handleImageUpload = (e) => {
         const file = e.target.files[0];
         if (!file) return;
+        e.target.value = "";
+        if (!file.type.startsWith("image/")) return toast.error("Choose an image.");
         const reader = new FileReader();
         reader.readAsDataURL(file);
-        reader.onloadend = async () => {
-            const base64Image = reader.result;
-            setSelectedImg(base64Image);
-            setIsUpdating(true);
-            await updateProfile({ profilePic: base64Image });
-            setIsUpdating(false);
+        reader.onerror = () => toast.error("Could not read the image.");
+        reader.onload = () => {
+            const image = new Image();
+            image.onerror = () => toast.error("Could not open the image.");
+            image.onload = () => {
+                setCropSize({ width: image.naturalWidth, height: image.naturalHeight });
+                setZoom(1);
+                setCropX(50);
+                setCropY(50);
+                setCropImage(image);
+            };
+            image.src = reader.result;
         };
+    };
+
+    const saveCrop = async () => {
+        if (!cropImage || !cropSize) return;
+        const side = Math.min(cropSize.width, cropSize.height) / zoom;
+        const canvas = document.createElement("canvas");
+        canvas.width = 512;
+        canvas.height = 512;
+        const context = canvas.getContext("2d");
+        if (!context) return toast.error("Could not crop the image in this browser.");
+        context.drawImage(cropImage, (cropSize.width - side) * cropX / 100,
+            (cropSize.height - side) * cropY / 100, side, side, 0, 0, 512, 512);
+        setIsUpdating(true);
+        const saved = await updateProfile({ profilePic: canvas.toDataURL("image/jpeg", 0.9) });
+        setIsUpdating(false);
+        if (saved) setCropImage(null);
     };
 
     const handleNameSave = async () => {
@@ -66,7 +97,10 @@ function ProfilePage() {
         setIsUpdating(false);
     };
 
-    const currentProfilePic = selectedImg || authUser?.profilePic || "/avatar.png";
+    const currentProfilePic = authUser?.profilePic || "/avatar.png";
+    const cropScale = cropSize ? Math.min(cropSize.width, cropSize.height) : 1;
+    const cropWidth = cropSize ? cropSize.width / cropScale * zoom * 100 : 100;
+    const cropHeight = cropSize ? cropSize.height / cropScale * zoom * 100 : 100;
 
     return (
         <div className="min-h-dvh-safe bg-slate-900 relative flex items-center justify-center p-4">
@@ -81,21 +115,49 @@ function ProfilePage() {
                     <div className="bg-gradient-to-r from-cyan-500/20 to-pink-500/20 p-4 flex items-center gap-3 border-b border-slate-700/50">
                         <button
                             onClick={() => navigate("/")}
-                            className="p-2 rounded-full hover:bg-slate-700/50 text-slate-300 hover:text-white transition-all"
+                            aria-label="Back to chats"
+                            className="p-2 rounded-full hover:bg-slate-700/50 text-slate-300 hover:text-slate-100 transition-all"
                         >
                             <ArrowLeftIcon className="size-5" />
                         </button>
-                        <h1 className="text-slate-100 font-semibold text-lg tracking-wide">Profile</h1>
+                        <h1 className="text-slate-100 font-semibold text-lg tracking-wide">Settings</h1>
                     </div>
+                    {cropImage && (
+                        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-4">
+                            <div role="dialog" aria-modal="true" aria-label="Crop profile photo"
+                                className="w-full max-w-sm rounded-2xl bg-slate-800 p-5 text-slate-100">
+                                <h2 className="font-semibold mb-4">Crop profile photo</h2>
+                                <div className="relative w-full aspect-square overflow-hidden rounded-full bg-slate-950">
+                                    <img src={cropImage.src} alt="Crop preview" className="absolute max-w-none"
+                                        style={{ width: `${cropWidth}%`, height: `${cropHeight}%`,
+                                            left: `${-(cropWidth - 100) * cropX / 100}%`,
+                                            top: `${-(cropHeight - 100) * cropY / 100}%` }} />
+                                </div>
+                                {[["Zoom", zoom, setZoom, 1, 3, 0.01], ["Horizontal position", cropX, setCropX, 0, 100, 1],
+                                    ["Vertical position", cropY, setCropY, 0, 100, 1]].map(([label, value, setter, min, max, step]) => (
+                                    <label key={label} className="block text-sm mt-3">{label}
+                                        <input className="w-full" type="range" min={min} max={max} step={step} value={value}
+                                            onChange={(event) => setter(Number(event.target.value))} />
+                                    </label>
+                                ))}
+                                <div className="flex justify-end gap-3 mt-4">
+                                    <button disabled={isUpdating} onClick={() => setCropImage(null)} className="px-3 py-2 text-slate-300">Cancel</button>
+                                    <button disabled={isUpdating} onClick={saveCrop} className="rounded-lg bg-cyan-600 px-4 py-2 disabled:opacity-50">Save</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
                     {/* Profile Picture */}
                     <div className="flex flex-col items-center pt-10 pb-6 px-6">
+                        <h2 className="text-slate-200 font-semibold mb-4">Profile</h2>
                         <div className="relative group">
                             <div className="size-32 rounded-full overflow-hidden ring-4 ring-cyan-500/40 shadow-[0_0_30px_rgba(6,182,212,0.2)]">
                                 <img src={currentProfilePic} alt="Profile" className="size-full object-cover" />
                             </div>
                             <button
                                 onClick={() => fileInputRef.current.click()}
+                                aria-label="Change profile photo"
                                 className="absolute inset-0 rounded-full bg-black/50 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center transition-all duration-300 cursor-pointer"
                             >
                                 <CameraIcon className="size-7 text-white mb-1" />
@@ -103,6 +165,7 @@ function ProfilePage() {
                             </button>
                             <button
                                 onClick={() => fileInputRef.current.click()}
+                                aria-label="Choose profile photo"
                                 className="absolute bottom-1 right-1 bg-cyan-500 hover:bg-cyan-400 p-2 rounded-full shadow-lg transition-colors"
                             >
                                 <CameraIcon className="size-4 text-white" />
@@ -110,6 +173,7 @@ function ProfilePage() {
                             <input type="file" accept="image/*" ref={fileInputRef} onChange={handleImageUpload} className="hidden" />
                         </div>
                         <p className="text-slate-400 text-xs mt-3">Tap the photo to change your profile picture</p>
+                        <p className="text-slate-100 font-medium mt-2">{authUser?.fullName}</p>
                         {isUpdating && (
                             <div className="mt-2 flex items-center gap-2 text-cyan-400 text-xs">
                                 <span className="inline-block size-3 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin" />
@@ -236,6 +300,22 @@ function ProfilePage() {
                                 </button>
                             </div>
                         </div>
+
+                        <fieldset className="space-y-3 border-t border-slate-700/50 pt-5">
+                            <legend className="font-semibold text-slate-200">Appearance</legend>
+                            <p className="text-xs text-slate-400">Choose a theme for this device.</p>
+                            <div className="flex gap-3">
+                                {["light", "dark"].map((option) => (
+                                    <label key={option} className={`flex items-center gap-2 rounded-lg border px-4 py-2 text-sm capitalize cursor-pointer ${
+                                        theme === option ? "border-cyan-500 text-cyan-400 bg-cyan-500/10" : "border-slate-600 text-slate-200"
+                                    }`}>
+                                        <input type="radio" name="appearance" value={option} checked={theme === option}
+                                            onChange={() => setTheme(option)} />
+                                        {option}
+                                    </label>
+                                ))}
+                            </div>
+                        </fieldset>
 
                         <NotificationSettings />
 

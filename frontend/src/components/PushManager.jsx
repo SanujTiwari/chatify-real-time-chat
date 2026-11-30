@@ -149,7 +149,7 @@ export default function PushManager() {
         <p className="mt-2 text-sm text-slate-300">Get messages and incoming call alerts even when Chatify is not open. You can change this anytime in Profile.</p>
         <div className="mt-6 flex gap-3">
           <button onClick={dismiss} className="flex-1 rounded-lg bg-slate-700 px-3 py-2 text-sm text-slate-200">Not now</button>
-          <button disabled={loading} onClick={async () => { if (await enable()) dismiss(); }} className="flex-1 rounded-lg bg-cyan-500 px-3 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50">Enable notifications</button>
+          <button disabled={loading} onClick={async () => { if (await enable()) dismiss(); }} className="flex-1 rounded-lg bg-cyan-500 px-3 py-2 text-sm font-semibold text-[#020617] disabled:opacity-50">Enable notifications</button>
         </div>
       </div>
     </div>

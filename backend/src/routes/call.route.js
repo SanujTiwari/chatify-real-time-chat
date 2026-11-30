@@ -2,8 +2,27 @@ import express from "express";
 import { ENV } from "../lib/env.js";
 import { protectRoute } from "../middleware/auth.middleware.js";
 import { arcjetProtection } from "../middleware/arcjet.middleware.js";
+import CallRecord from "../models/CallRecord.js";
 
 const router = express.Router();
+
+router.get("/history", protectRoute, arcjetProtection, async (req, res) => {
+  try {
+    const records = await CallRecord.find({ $or: [{ caller: req.user._id }, { callee: req.user._id }] })
+      .sort({ startedAt: -1 }).populate("caller", "fullName profilePic username")
+      .populate("callee", "fullName profilePic username").lean();
+    res.set("Cache-Control", "no-store");
+    res.json(records.map((record) => ({
+      _id: record._id, callType: record.callType, startedAt: record.startedAt,
+      connectedAt: record.connectedAt, endedAt: record.endedAt, outcome: record.outcome,
+      direction: String(record.caller?._id) === String(req.user._id) ? "outgoing" : "incoming",
+      peer: String(record.caller?._id) === String(req.user._id) ? record.callee : record.caller,
+    })));
+  } catch (error) {
+    console.error("Could not load call history:", error);
+    res.status(500).json({ message: "Could not load call history." });
+  }
+});
 
 router.get("/ice-servers", protectRoute, arcjetProtection, async (_req, res) => {
   res.set("Cache-Control", "no-store");

@@ -5,7 +5,8 @@ import ChatHeader from "./ChatHeader";
 import NoChatHistoryPlaceholder from "./NoChatHistoryPlaceholder";
 import MessageInput from "./MessageInput";
 import MessagesLoadingSkeleton from "./MessagesLoadingSkeleton";
-import { MoreVerticalIcon, SmileIcon } from "lucide-react";
+import { CheckIcon, CheckCheckIcon, ClockIcon, MoreVerticalIcon, SmileIcon } from "lucide-react";
+import { useNavigate } from "react-router";
 
 // Map theme id → Tailwind bg class for chat bubbles
 const THEME_BUBBLE_MAP = {
@@ -18,6 +19,7 @@ const THEME_BUBBLE_MAP = {
 };
 
 function ChatContainer() {
+  const navigate = useNavigate();
   const {
     selectedUser,
     getMessagesByUserId,
@@ -40,6 +42,17 @@ function ChatContainer() {
 
   const sentBubbleClass = THEME_BUBBLE_MAP[chatTheme] || "bg-cyan-600";
   const isSelectedUserTyping = typingUsers[selectedUser._id];
+
+  useEffect(() => {
+    useChatStore.setState({ chatVisible: true });
+    const markRead = () => useChatStore.getState().markOpenChatRead();
+    document.addEventListener("visibilitychange", markRead);
+    markRead();
+    return () => {
+      document.removeEventListener("visibilitychange", markRead);
+      useChatStore.setState({ chatVisible: false });
+    };
+  }, [selectedUser._id]);
 
   useEffect(() => {
     getMessagesByUserId(selectedUser._id);
@@ -152,6 +165,12 @@ function ChatContainer() {
                           : "bg-slate-700/80 text-slate-100 rounded-bl-sm"
                       }`}
                     >
+                      {msg.statusId && (
+                        new Date(msg.statusExpiresAt).getTime() > Date.now()
+                          ? <button onClick={() => navigate(`/updates?status=${encodeURIComponent(msg.statusId)}`)}
+                              className="mb-1 block w-full rounded-lg bg-black/20 px-2 py-1 text-left text-xs underline">View status</button>
+                          : <p className="mb-1 rounded-lg bg-black/20 px-2 py-1 text-xs">Status expired</p>
+                      )}
                       {msg.image && (
                         <img
                           src={msg.image}
@@ -169,6 +188,14 @@ function ChatContainer() {
                           hour: "2-digit",
                           minute: "2-digit",
                         })}
+                        {msg.senderId === authUser._id && (
+                          <span className={`inline-flex align-middle ml-1 ${msg.readAt ? "text-sky-300" : ""}`}
+                            title={msg.isOptimistic ? "Sending" : msg.readAt ? "Read" : msg.deliveredAt ? "Delivered" : "Sent"}
+                            aria-label={msg.isOptimistic ? "Sending" : msg.readAt ? "Read" : msg.deliveredAt ? "Delivered" : "Sent"}>
+                            {msg.isOptimistic ? <ClockIcon className="size-3" /> : msg.deliveredAt || msg.readAt
+                              ? <CheckCheckIcon className="size-3.5" /> : <CheckIcon className="size-3.5" />}
+                          </span>
+                        )}
                       </p>
                     </div>
 

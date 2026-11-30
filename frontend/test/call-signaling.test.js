@@ -10,6 +10,7 @@ const backendRequire = createRequire(new URL("../../backend/package.json", impor
 const jwt = backendRequire("jsonwebtoken");
 const { default: User } = await import("../../backend/src/models/User.js");
 const { default: Friendship } = await import("../../backend/src/models/Friendship.js");
+const { default: CallRecord } = await import("../../backend/src/models/CallRecord.js");
 const { default: PushSubscription } = await import("../../backend/src/models/PushSubscription.js");
 const { default: NotificationPreference } = await import("../../backend/src/models/NotificationPreference.js");
 const { ENV } = await import("../../backend/src/lib/env.js");
@@ -31,6 +32,12 @@ function nextEvent(socket, event) {
 }
 
 test("accepted calls use one device and ignore other devices' signaling", async (t) => {
+  const history = new Map();
+  t.mock.method(CallRecord, "create", async (record) => { history.set(record.callId, { ...record }); });
+  t.mock.method(CallRecord, "updateOne", async ({ callId: id }, update) => {
+    Object.assign(history.get(id), update.$set);
+    return { matchedCount: 1 };
+  });
   t.mock.method(User, "findById", (id) => ({
     select: async () => ({ _id: id, fullName: id === alice ? "Alice" : "Bob" }),
   }));
@@ -75,9 +82,35 @@ test("accepted calls use one device and ignore other devices' signaling", async 
   assert.equal(leakedSignals, 0);
   assert.deepEqual(callerSignals.map((item) => item.data), [{ sdp: { type: "answer" } }]);
 
+  caller.emit("call:connected", { callId });
+  await new Promise((resolve) => setTimeout(resolve, 50));
   const ended = nextEvent(receiver, "call:ended");
   caller.emit("call:end", { to: bob, callId, reason: "hangup" });
   assert.equal((await ended).reason, "hangup");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(history.get(callId).outcome, "completed");
+  assert.ok(history.get(callId).connectedAt);
+  assert.ok(history.get(callId).endedAt);
+
+  const rejectedId = "33333333-3333-4333-8333-333333333333";
+  const incomingRejected = nextEvent(receiver, "call:incoming");
+  caller.emit("call:invite", { to: bob, callId: rejectedId, callType: "audio" });
+  await incomingRejected;
+  const rejected = nextEvent(caller, "call:rejected");
+  receiver.emit("call:reject", { to: alice, callId: rejectedId });
+  await rejected;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(history.get(rejectedId).outcome, "rejected");
+
+  const cancelledId = "44444444-4444-4444-8444-444444444444";
+  const incomingCancelled = nextEvent(receiver, "call:incoming");
+  caller.emit("call:invite", { to: bob, callId: cancelledId, callType: "audio" });
+  await incomingCancelled;
+  const cancelled = nextEvent(receiver, "call:ended");
+  caller.emit("call:end", { to: bob, callId: cancelledId, reason: "hangup" });
+  await cancelled;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(history.get(cancelledId).outcome, "cancelled");
 
   const offline = nextEvent(caller, "getOnlineUsers");
   receiver.disconnect();
@@ -85,6 +118,15 @@ test("accepted calls use one device and ignore other devices' signaling", async 
   await offline;
   const oldVapid = [ENV.VAPID_PUBLIC_KEY, ENV.VAPID_PRIVATE_KEY, ENV.VAPID_SUBJECT];
   t.after(() => { [ENV.VAPID_PUBLIC_KEY, ENV.VAPID_PRIVATE_KEY, ENV.VAPID_SUBJECT] = oldVapid; });
+  ENV.VAPID_PUBLIC_KEY = "";
+  ENV.VAPID_PRIVATE_KEY = "";
+  ENV.VAPID_SUBJECT = "";
+  const unavailableId = "55555555-5555-4555-8555-555555555555";
+  const unavailable = nextEvent(caller, "call:unavailable");
+  caller.emit("call:invite", { to: bob, callId: unavailableId, callType: "audio" });
+  await unavailable;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(history.get(unavailableId).outcome, "unavailable");
   ENV.VAPID_PUBLIC_KEY = "test-public";
   ENV.VAPID_PRIVATE_KEY = "test-private";
   ENV.VAPID_SUBJECT = "mailto:test@example.test";

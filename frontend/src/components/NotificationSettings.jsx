@@ -26,7 +26,7 @@ export default function NotificationSettings() {
       {preferences && (
         <>
           <button disabled={loading} onClick={() => preferences.enabled ? updatePreferences({ enabled: false }) : enable()}
-            className="rounded-lg bg-cyan-500 px-3 py-2 text-sm font-medium text-slate-950 disabled:opacity-50">
+            className="rounded-lg bg-cyan-500 px-3 py-2 text-sm font-medium text-[#020617] disabled:opacity-50">
             {preferences.enabled ? "Disable notifications" : "Enable notifications"}
           </button>
           {preferences.enabled && !endpoint && permission !== "unsupported" && (

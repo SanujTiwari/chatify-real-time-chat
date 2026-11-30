@@ -15,16 +15,19 @@ import messageRoutes from "./routes/message.route.js"
 import friendRoutes from "./routes/friend.route.js"
 import callRoutes from "./routes/call.route.js"
 import pushRoutes from "./routes/push.route.js"
+import statusRoutes from "./routes/status.route.js"
 import "./lib/googleAuth.js"
 import { connectDB } from "./lib/db.js"
 import { ENV } from "./lib/env.js"
 import { app, server } from "./lib/socket.js"
 import { generateToken } from "./lib/utils.js"
+import CallRecord from "./models/CallRecord.js"
 
 const __dirname = path.resolve()
 
 const PORT = ENV.PORT || 3001
 
+app.use("/api/status", express.json({ limit: "12mb" }))
 app.use(express.json({ limit: "5mb" }))
 
 // Log requests for debugging
@@ -74,6 +77,7 @@ app.use("/api/messages", messageRoutes)
 app.use("/api/friends", friendRoutes)
 app.use("/api/calls", callRoutes)
 app.use("/api/push", pushRoutes)
+app.use("/api/status", statusRoutes)
 
 if (ENV.NODE_ENV === "production") {
   app.use(express.static(path.join(__dirname, "../frontend/dist")))
@@ -83,7 +87,13 @@ if (ENV.NODE_ENV === "production") {
   })
 }
 
+await connectDB()
+try {
+  await CallRecord.updateMany({ outcome: "ringing" }, { $set: { outcome: "interrupted" } })
+} catch (error) {
+  console.error("Could not recover interrupted call history:", error)
+  process.exit(1)
+}
 server.listen(PORT, () => {
   console.log("Server running on port: " + PORT)
-  connectDB()
 })

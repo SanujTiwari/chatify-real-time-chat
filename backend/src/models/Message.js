@@ -20,6 +20,10 @@ const messageSchema = new mongoose.Schema(
     image: {
       type: String,
     },
+    deliveredAt: { type: Date, default: null },
+    readAt: { type: Date, default: null },
+    statusId: { type: mongoose.Schema.Types.ObjectId, ref: "Status" },
+    statusExpiresAt: Date,
     hiddenFor: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
     reactions: [
       {
