@@ -1,14 +1,33 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useChatStore } from "../store/useChatStore";
 import UsersLoadingSkeleton from "./UsersLoadingSkeleton";
 import NoChatsFound from "./NoChatsFound";
 import { useAuthStore } from "../store/useAuthStore";
 import { Pin } from "lucide-react";
 
+const previewText = (message) => {
+  if (!message) return "";
+  const body = message.text || (message.hasImage ? "📷 Photo" : message.isStatusReply ? "Status reply" : "");
+  return message.fromMe && body ? `You: ${body}` : body;
+};
+
+const formatChatTime = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const today = new Date();
+  if (date.toDateString() === today.toDateString()) {
+    return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  }
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+};
+
 function ChatsList({ searchQuery = "" }) {
   const { getMyChatPartners, chats, isUsersLoading, setSelectedUser } = useChatStore();
   const { onlineUsers } = useAuthStore();
-  const [lastMessages, setLastMessages] = useState({});
 
   useEffect(() => {
     getMyChatPartners();
@@ -80,13 +99,13 @@ function ChatsList({ searchQuery = "" }) {
                 )}
               </div>
               <p className="text-xs text-slate-400 truncate">
-                Last message preview...
+                {previewText(chat.lastMessage)}
               </p>
             </div>
 
             {/* Right Side Info */}
             <div className="flex flex-col items-end gap-2 shrink-0 ml-auto">
-              <span className="text-xs text-slate-500">12:30 PM</span>
+              <span className="text-xs text-slate-500">{formatChatTime(chat.lastMessage?.createdAt)}</span>
               {/* <Pin className="size-3.5 text-cyan-400 opacity-0 group-hover:opacity-100 transition-opacity" /> */}
             </div>
           </div>

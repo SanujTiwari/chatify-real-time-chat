@@ -107,15 +107,15 @@ export const useChatStore = create((set, get) => ({
       set({ isUsersLoading: false });
     }
   },
-  getMyChatPartners: async () => {
-    set({ isUsersLoading: true });
+  getMyChatPartners: async ({ silent = false } = {}) => {
+    if (!silent) set({ isUsersLoading: true });
     try {
       const res = await axiosInstance.get("/messages/chats");
       set({ chats: res.data });
     } catch (error) {
       toast.error(error.response?.data?.message || "Could not load chats");
     } finally {
-      set({ isUsersLoading: false });
+      if (!silent) set({ isUsersLoading: false });
     }
   },
 
@@ -173,6 +173,7 @@ export const useChatStore = create((set, get) => ({
         }
         return { messages: [...withoutOptimistic, { ...res.data, ...state.receipts[res.data._id] }] };
       });
+      get().getMyChatPartners({ silent: true });
     } catch (error) {
       // remove optimistic message on failure (again against live state)
       set((state) => ({
@@ -209,7 +210,7 @@ export const useChatStore = create((set, get) => ({
       if (newMessage.receiverId === authUser._id) get().acknowledgeMessages([newMessage._id], false);
 
       // Always refresh chats list so sidebar updates in real-time
-      get().getMyChatPartners();
+      get().getMyChatPartners({ silent: true });
       if (!selectedUser) return;
 
       // Does this message belong to the currently open conversation? Either

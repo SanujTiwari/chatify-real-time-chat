@@ -47,22 +47,28 @@ export const acknowledgeMessages = async (req, res) => {
   }
 };
 
-// Ids of every user the logged-in user has exchanged messages with.
+// Latest visible message per user the logged-in user has exchanged messages with,
+// ordered most recent first (Map keeps insertion order).
 const getChatPartnerIds = async (loggedInUserId) => {
   const messages = await Message.find({
     $or: [{ senderId: loggedInUserId }, { receiverId: loggedInUserId }],
     hiddenFor: { $ne: loggedInUserId },
-  }).select("senderId receiverId");
+  }).select("senderId receiverId text image statusId createdAt").sort({ createdAt: -1 });
 
-  return [
-    ...new Set(
-      messages.map((msg) =>
-        msg.senderId.toString() === loggedInUserId.toString()
-          ? msg.receiverId.toString()
-          : msg.senderId.toString()
-      )
-    ),
-  ];
+  const latest = new Map();
+  for (const msg of messages) {
+    const mine = msg.senderId.toString() === loggedInUserId.toString();
+    const peerId = mine ? msg.receiverId.toString() : msg.senderId.toString();
+    if (latest.has(peerId)) continue;
+    latest.set(peerId, {
+      text: msg.text || "",
+      hasImage: !!msg.image,
+      isStatusReply: !!msg.statusId,
+      fromMe: mine,
+      createdAt: msg.createdAt,
+    });
+  }
+  return latest;
 };
 
 export const getAllContacts = async (req, res) => {
@@ -270,8 +276,8 @@ export const getChatPartners = async (req, res) => {
   try {
     const loggedInUserId = req.user._id;
 
-    const chatPartnerIds = await getChatPartnerIds(loggedInUserId);
-    if (chatPartnerIds.length === 0) return res.status(200).json([]);
+    const latestByPartner = await getChatPartnerIds(loggedInUserId);
+    if (latestByPartner.size === 0) return res.status(200).json([]);
 
     const friendships = await Friendship.find({
       status: "accepted",
@@ -280,9 +286,12 @@ export const getChatPartners = async (req, res) => {
     const friendIds = new Set(friendships.map((f) =>
       String(f.requester) === String(loggedInUserId) ? String(f.recipient) : String(f.requester)
     ));
-    const chatPartners = await User.find({ _id: { $in: chatPartnerIds.filter((id) => friendIds.has(id)) } }).select(
-      PUBLIC_USER_FIELDS
-    );
+    const allowedIds = [...latestByPartner.keys()].filter((id) => friendIds.has(id));
+    const users = await User.find({ _id: { $in: allowedIds } }).select(PUBLIC_USER_FIELDS);
+    const byId = new Map(users.map((user) => [String(user._id), user]));
+    const chatPartners = allowedIds
+      .filter((id) => byId.has(id))
+      .map((id) => ({ ...byId.get(id).toObject(), lastMessage: latestByPartner.get(id) }));
 
     if (process.env.NODE_ENV !== "production") {
       console.log(
