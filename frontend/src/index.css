@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root, [data-theme="dark"] {
+  /* Premium dark theme colors - Chatify 2.0 */
   --chatify-slate-50: 248 250 252;
   --chatify-slate-100: 241 245 249;
   --chatify-slate-200: 226 232 240;
@@ -14,14 +15,28 @@
   --chatify-slate-800: 30 41 59;
   --chatify-slate-900: 15 23 42;
   --chatify-slate-950: 2 6 23;
-  --chatify-cyan-300: 103 232 249;
-  --chatify-cyan-400: 34 211 238;
-  --chatify-red-300: 252 165 165;
-  --chatify-red-400: 248 113 113;
-  --chatify-emerald-400: 52 211 153;
-  --chatify-pink-400: 244 114 182;
+  
+  /* Primary Accent: Electric Cyan #00D4E8 */
+  --chatify-cyan-300: 0 212 232;
+  --chatify-cyan-400: 0 180 220;
+  
+  /* Secondary Accent: Soft Purple #9B7BFF */
+  --chatify-purple-primary: 155 123 255;
+  --chatify-purple-secondary: 139 92 246;
+  
+  /* Status colors */
+  --chatify-red-300: 255 100 124;
+  --chatify-red-400: 255 100 124;
+  --chatify-emerald-400: 34 197 94;
+  --chatify-pink-400: 236 72 153;
   --chatify-violet-400: 167 139 250;
-  --chatify-amber-300: 252 211 77;
+  --chatify-amber-300: 251 191 36;
+  
+  /* Surfaces */
+  --chatify-bg-primary: 11 18 32;
+  --chatify-bg-secondary: 17 31 53;
+  --chatify-bg-card: 25 42 66;
+  --chatify-border-color: 41 58 82;
   --chatify-border-surface: #172033;
 }
 
