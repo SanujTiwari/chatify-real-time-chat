@@ -25,3 +25,5 @@ call signaling and recovery assume a single server instance.
 
 Settings contains the profile editor and a light/dark appearance choice. The
 appearance preference is saved in browser storage on the current device.
+Open Notifications in Settings to change notification preferences; Logout is
+at the bottom of Settings.

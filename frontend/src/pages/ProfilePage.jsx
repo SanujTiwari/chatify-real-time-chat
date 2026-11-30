@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import { useNavigate } from "react-router";
 import {
     ArrowLeftIcon, CameraIcon, CheckIcon, PencilIcon,
-    UserIcon, MailIcon, FileTextIcon, XIcon
+    UserIcon, MailIcon, FileTextIcon, XIcon, LogOutIcon
 } from "lucide-react";
 import { useAuthStore } from "../store/useAuthStore";
 import { useThemeStore } from "../store/useThemeStore";
@@ -10,7 +10,7 @@ import NotificationSettings from "../components/NotificationSettings";
 import toast from "react-hot-toast";
 
 function ProfilePage() {
-    const { authUser, updateProfile } = useAuthStore();
+    const { authUser, updateProfile, logout } = useAuthStore();
     const { theme, setTheme } = useThemeStore();
     const navigate = useNavigate();
 
@@ -328,6 +328,11 @@ function ProfilePage() {
                                     : "—"}
                             </p>
                         </div>
+                        <button onClick={logout}
+                            className="flex w-full items-center justify-center gap-2 rounded-lg bg-red-500/10 px-4 py-3 font-medium text-red-400 hover:bg-red-500/20 transition-colors">
+                            <LogOutIcon className="size-5" />
+                            Logout
+                        </button>
                     </div>
                 </div>
             </div>
