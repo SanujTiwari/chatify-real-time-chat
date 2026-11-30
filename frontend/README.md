@@ -217,9 +217,10 @@ delivery; signing up again with that email also opens the retry page.
 - Incoming calls ring while the app is open. Browser autoplay rules can block
   the ringtone. Screen sharing requires a supported browser and a video call;
   audio-output selection depends on browser/device support and permissions.
-  Use the call's three-dot menu to open chat, switch cameras, change the local
-  preview's mirroring, or share your screen. The preview is unmirrored by
-  default; this setting does not flip video sent to the other person. Bluetooth
+  Use the call's three-dot menu to open chat, switch cameras, or share your
+  screen. Your own preview is always mirrored; this does not flip video sent to
+  the other person. Tap anywhere to close the menu, and tap the video to hide or
+  show the call controls. Bluetooth
   earbuds can be selected where the browser supports audio-output selection;
   otherwise select them in the device's sound settings.
 - Established calls can reconnect after a brief signaling interruption. The

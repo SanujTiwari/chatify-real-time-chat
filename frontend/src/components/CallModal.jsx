@@ -13,7 +13,6 @@ import {
     MonitorUpIcon,
     ArrowLeftIcon,
     MessageCircleIcon,
-    FlipHorizontalIcon,
 } from "lucide-react";
 import { useCallStore } from "../store/useCallStore";
 import { useChatStore } from "../store/useChatStore";
@@ -54,19 +53,25 @@ function CallModal() {
     const [audioBlocked, setAudioBlocked] = useState(false);
     const [now, setNow] = useState(Date.now());
     const [showControls, setShowControls] = useState(true);
-    const [mirrorPreview, setMirrorPreview] = useState(false);
     const controlsTimeoutRef = useRef(null);
     const localVideoRef = useRef(null);
     const remoteVideoRef = useRef(null);
     const remoteAudioRef = useRef(null);
 
-    const handleVideoTap = () => {
-        if (call?.status !== "active" || call.callType !== "video" || menuOpen) return;
-        setShowControls(true);
+    const handleVideoTap = (event) => {
+        if (event?.target.closest("button")) return;
+        if (menuOpen) {
+            setMenuOpen(false);
+            return;
+        }
+        if (call?.status !== "active" || call.callType !== "video") return;
         clearTimeout(controlsTimeoutRef.current);
-        controlsTimeoutRef.current = setTimeout(() => {
+        if (showControls) {
             setShowControls(false);
-        }, 3000);
+            return;
+        }
+        setShowControls(true);
+        controlsTimeoutRef.current = setTimeout(() => setShowControls(false), 3000);
     };
 
     useEffect(() => {
@@ -132,7 +137,7 @@ function CallModal() {
     }, [call?.status, call?.peerName, call?.callType, pushEndpoint, preferences?.enabled, preferences?.privacy, preferences?.sound, preferences?.videoCalls, preferences?.voiceCalls]);
 
     useEffect(() => {
-        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); setAudioBlocked(false); setMainVideo("remote"); setShowControls(true); setMirrorPreview(false); }
+        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); setAudioBlocked(false); setMainVideo("remote"); setShowControls(true); }
     }, [call]);
 
     useEffect(() => {
@@ -211,8 +216,8 @@ function CallModal() {
                         autoPlay
                         playsInline
                         muted
-                        onClick={() => { setMainVideo("remote"); handleVideoTap(); }}
-                        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setMainVideo("remote"); handleVideoTap(); } }}
+                        onClick={() => setMainVideo("remote")}
+                        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setMainVideo("remote"); } }}
                         role="button"
                         tabIndex={0}
                         aria-label="Show friend's video in main view"
@@ -259,10 +264,6 @@ function CallModal() {
                                     <button onClick={() => { switchCamera(); setMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-slate-700">
                                         <SwitchCameraIcon className="size-4" />Switch camera
                                     </button>
-                                    <button onClick={() => setMirrorPreview((mirrored) => !mirrored)} aria-pressed={mirrorPreview}
-                                        className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-slate-700">
-                                        <FlipHorizontalIcon className="size-4" />{mirrorPreview ? "Use non-mirrored preview" : "Mirror my preview"}
-                                    </button>
                                     <button onClick={() => { if (screenSharing) stopScreenShare(); else startScreenShare(); setMenuOpen(false); }}
                                         className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-slate-700">
                                         <MonitorUpIcon className="size-4" />{screenSharing ? "Stop screen sharing" : "Share screen"}
@@ -293,8 +294,8 @@ function CallModal() {
 
             {/* Local preview (video calls) */}
             {isVideoCall && localStream && (
-                <div onClick={() => { setMainVideo("local"); handleVideoTap(); }} role="button" tabIndex={0}
-                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setMainVideo("local"); handleVideoTap(); } }}
+                <div onClick={() => setMainVideo("local")} role="button" tabIndex={0}
+                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setMainVideo("local"); } }}
                     aria-label="Show your video in main view"
                     className={isActive && mainVideo === "local"
                         ? "absolute inset-0 z-[1] bg-slate-950"
@@ -304,7 +305,7 @@ function CallModal() {
                         autoPlay
                         playsInline
                         muted
-                        className={`size-full ${isActive && mainVideo === "local" ? "object-contain" : "object-cover"} ${cameraEnabled || screenSharing ? "" : "opacity-30"} ${mirrorPreview && !screenSharing ? "-scale-x-100" : ""}`}
+                        className={`size-full ${isActive && mainVideo === "local" ? "object-contain" : "object-cover"} ${cameraEnabled || screenSharing ? "" : "opacity-30"} ${screenSharing ? "" : "-scale-x-100"}`}
                     />
                     {!cameraEnabled && !screenSharing && (
                         <div className="absolute inset-0 flex items-center justify-center">
