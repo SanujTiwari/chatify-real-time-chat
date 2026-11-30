@@ -47,6 +47,8 @@ let displayStream = null;
 let signalQueue = Promise.resolve();
 let mediaRequestPending = false;
 let videoChangePending = false;
+let resumeToken = null;
+let reconnectTimeout = null;
 
 const generateCallId = () => {
   try {
@@ -111,6 +113,7 @@ export const useCallStore = create((set, get) => ({
   screenStream: null,
   facingMode: "user",
   connectionState: "new",
+  signalingReconnecting: false,
 
   receiveIncoming: ({ callId, callType, from, fromName, fromPic }) => {
     const current = get().call;
@@ -135,8 +138,48 @@ export const useCallStore = create((set, get) => ({
 
     socket.on("disconnect", () => {
       if (boundSocket !== socket || !get().call) return;
+      if (get().call.status === "active" && resumeToken) {
+        set({ signalingReconnecting: true });
+        clearTimeout(reconnectTimeout);
+        const callId = get().call.callId;
+        reconnectTimeout = setTimeout(() => {
+          if (get().call?.callId !== callId || !get().signalingReconnecting) return;
+          toast.error("Call could not reconnect. Please call again.");
+          get().cleanupCall();
+        }, 25000);
+        return;
+      }
       toast.error("Call disconnected from the server. Please call again.");
       get().cleanupCall();
+    });
+
+    socket.on("connect", () => {
+      const { call, signalingReconnecting } = get();
+      if (boundSocket !== socket || !call || !signalingReconnecting || !resumeToken) return;
+      socket.timeout(10000).emit("call:resume", { callId: call.callId, token: resumeToken }, (error, result) => {
+        if (boundSocket !== socket || get().call?.callId !== call.callId) return;
+        if (error || !result?.ok) {
+          toast.error("Call could not reconnect. Please call again.");
+          get().cleanupCall();
+        }
+      });
+    });
+
+    socket.on("call:resume-token", ({ callId, token }) => {
+      if (get().call?.callId === callId && typeof token === "string") resumeToken = token;
+    });
+
+    socket.on("call:reconnecting", ({ callId }) => {
+      if (get().call?.callId === callId) set({ signalingReconnecting: true });
+    });
+
+    socket.on("call:resumed", ({ callId }) => {
+      const { call } = get();
+      if (!call || call.callId !== callId) return;
+      clearTimeout(reconnectTimeout);
+      reconnectTimeout = null;
+      set({ signalingReconnecting: false });
+      if (call.direction === "outgoing") get().sendOffer({ iceRestart: true });
     });
 
     socket.on(
@@ -378,18 +421,21 @@ export const useCallStore = create((set, get) => ({
     const { call } = get();
     const socket = useAuthStore.getState().socket;
     if (call && socket) {
-      socket.emit("call:end", { to: call.peerId, callId: call.callId, reason: "hangup" });
+      socket.emit("call:end", {
+        to: call.peerId, callId: call.callId, reason: "hangup",
+        ...(!socket.connected && resumeToken && { token: resumeToken }),
+      });
     }
     get().cleanupCall();
   },
 
-  sendOffer: async () => {
+  sendOffer: async ({ iceRestart = false } = {}) => {
     const { call } = get();
     const socket = useAuthStore.getState().socket;
     if (!call || !peerConnection || !socket) return;
     const pc = peerConnection;
     try {
-      const offer = await pc.createOffer();
+      const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
       await pc.setLocalDescription(offer);
       if (peerConnection !== pc || get().call?.callId !== call.callId) return;
       socket.emit("call:signal", {
@@ -414,8 +460,28 @@ export const useCallStore = create((set, get) => ({
     set({ micEnabled: !micEnabled });
   },
 
-  toggleCamera: () => {
-    const { localStream, cameraEnabled } = get();
+  toggleCamera: async () => {
+    const { call, localStream, cameraEnabled, screenSharing } = get();
+    if (videoChangePending) return;
+    const cameraTrack = localStream?.getVideoTracks()[0];
+    if (!cameraEnabled && !screenSharing && cameraTrack && peerConnection) {
+      const pc = peerConnection;
+      const sender = pc.getSenders().find((item) => item.track?.kind === "video");
+      if (!sender || sender.track !== cameraTrack) {
+        videoChangePending = true;
+        try {
+          if (!sender) throw new Error("Camera sender not found");
+          await sender.replaceTrack(cameraTrack);
+          if (peerConnection !== pc || get().call?.callId !== call?.callId) return;
+        } catch (error) {
+          console.error("Could not restore camera:", error);
+          toast.error("Could not restore the camera. Please try again.");
+          return;
+        } finally {
+          videoChangePending = false;
+        }
+      }
+    }
     localStream?.getVideoTracks().forEach((track) => {
       track.enabled = !cameraEnabled;
     });
@@ -519,10 +585,15 @@ export const useCallStore = create((set, get) => ({
     if (screenTrack) screenTrack.onended = null;
     try {
       const sender = peerConnection?.getSenders().find((item) => item.track === screenTrack);
+      if (!sender && peerConnection) throw new Error("Screen sender not found");
       if (sender) await sender.replaceTrack(get().localStream?.getVideoTracks()[0] || null);
     } catch (error) {
       console.error("Could not restore camera:", error);
-      toast.error("Could not restore the camera.");
+      if (get().call?.callId === callId) {
+        get().localStream?.getVideoTracks().forEach((track) => { track.enabled = false; });
+        set({ cameraEnabled: false });
+        toast.error("Could not restore the camera. Turn it on to try again.");
+      }
     } finally {
       stopStream(stream);
       if (get().call?.callId === callId) set({ screenSharing: false, screenStream: null });
@@ -531,6 +602,9 @@ export const useCallStore = create((set, get) => ({
   },
 
   cleanupCall: () => {
+    clearTimeout(reconnectTimeout);
+    reconnectTimeout = null;
+    resumeToken = null;
     if (ringTimeout) {
       clearTimeout(ringTimeout);
       ringTimeout = null;
@@ -561,6 +635,7 @@ export const useCallStore = create((set, get) => ({
       screenStream: null,
       facingMode: "user",
       connectionState: "new",
+      signalingReconnecting: false,
     });
   },
 }));
@@ -609,7 +684,7 @@ function createPeerConnection(callId, peerId, set, get, iceServers) {
         ringTimeout = null;
       }
       set({ call: { ...call, status: "active", connectedAt: call.connectedAt || Date.now() } });
-    } else if (state === "failed") {
+    } else if (state === "failed" && !get().signalingReconnecting) {
       toast.error("Call connection failed. Check your network or TURN relay configuration.");
       get().endCall();
     }

@@ -1,20 +1,18 @@
 import { useState } from "react";
-import { XIcon, ChevronLeftIcon, PhoneIcon, VideoIcon } from "lucide-react";
+import { ChevronLeftIcon, PhoneIcon, VideoIcon } from "lucide-react";
 import { useChatStore } from "../store/useChatStore";
 import { useAuthStore } from "../store/useAuthStore";
 import { useCallStore } from "../store/useCallStore";
 import UserProfileModal from "./UserProfileModal";
-import ThemePicker from "./ThemePicker";
 
 function ChatHeader() {
-  const { selectedUser, setSelectedUser, chatTheme, updateChatSettings, typingUsers } = useChatStore();
+  const { selectedUser, setSelectedUser, typingUsers } = useChatStore();
   const { onlineUsers } = useAuthStore();
   const { startCall } = useCallStore();
   const isOnline = onlineUsers.includes(selectedUser._id);
   const isTyping = typingUsers[selectedUser._id];
 
   const [showProfile, setShowProfile] = useState(false);
-  const [themePickerOpen, setThemePickerOpen] = useState(false);
 
   return (
     <>
@@ -23,7 +21,8 @@ function ChatHeader() {
           {/* BACK BUTTON — mobile */}
           <button
             onClick={() => setSelectedUser(null)}
-            className="md:hidden p-1 -ml-1 hover:bg-slate-700 rounded-full transition-colors"
+            aria-label="Back to chats"
+            className="p-1 -ml-1 hover:bg-slate-700 rounded-full transition-colors"
           >
             <ChevronLeftIcon className="size-6 text-slate-400" />
           </button>
@@ -75,22 +74,6 @@ function ChatHeader() {
             <VideoIcon className="size-5" />
           </button>
 
-          {/* Theme Picker */}
-          <ThemePicker
-            open={themePickerOpen}
-            onToggle={() => setThemePickerOpen((o) => !o)}
-            currentTheme={chatTheme}
-            onSelect={(theme) => updateChatSettings({ theme })}
-            onWallpaper={(wallpaper) => updateChatSettings({ wallpaper })}
-          />
-
-          {/* Close chat */}
-          <button
-            onClick={() => setSelectedUser(null)}
-            className="p-2 rounded-full text-slate-400 hover:text-slate-200 hover:bg-slate-700/50 transition-all"
-          >
-            <XIcon className="size-5" />
-          </button>
         </div>
       </div>
 

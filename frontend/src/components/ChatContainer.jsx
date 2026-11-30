@@ -10,7 +10,7 @@ import { useNavigate } from "react-router";
 
 // Map theme id → Tailwind bg class for chat bubbles
 const THEME_BUBBLE_MAP = {
-  cyan: "bg-cyan-600",
+  cyan: "bg-[#005c4b]",
   rose: "bg-rose-600",
   violet: "bg-violet-600",
   emerald: "bg-emerald-600",
@@ -40,7 +40,7 @@ function ChatContainer() {
   const touchStart = useRef(null);
   const activeMessage = messages.find((message) => message._id === activeMessageId);
 
-  const sentBubbleClass = THEME_BUBBLE_MAP[chatTheme] || "bg-cyan-600";
+  const sentBubbleClass = THEME_BUBBLE_MAP[chatTheme] || "bg-[#005c4b]";
   const isSelectedUserTyping = typingUsers[selectedUser._id];
 
   useEffect(() => {
@@ -162,7 +162,7 @@ function ChatContainer() {
                       className={`w-full px-4 py-2.5 rounded-2xl text-sm shadow-md ${
                         msg.senderId === authUser._id
                           ? `${sentBubbleClass} text-white rounded-br-sm`
-                          : "bg-slate-700/80 text-slate-100 rounded-bl-sm"
+                          : "bg-[#202c33] text-slate-100 rounded-bl-sm"
                       }`}
                     >
                       {msg.statusId && (
@@ -189,7 +189,7 @@ function ChatContainer() {
                           minute: "2-digit",
                         })}
                         {msg.senderId === authUser._id && (
-                          <span className={`inline-flex align-middle ml-1 ${msg.readAt ? "text-sky-300" : ""}`}
+                          <span className={`inline-flex align-middle ml-1 ${msg.readAt ? "text-[#53bdeb]" : "text-white/60"}`}
                             title={msg.isOptimistic ? "Sending" : msg.readAt ? "Read" : msg.deliveredAt ? "Delivered" : "Sent"}
                             aria-label={msg.isOptimistic ? "Sending" : msg.readAt ? "Read" : msg.deliveredAt ? "Delivered" : "Sent"}>
                             {msg.isOptimistic ? <ClockIcon className="size-3" /> : msg.deliveredAt || msg.readAt

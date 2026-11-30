@@ -7,6 +7,7 @@ import { corsOriginCallback } from "./cors.js";
 import { areFriends } from "../models/Friendship.js";
 import { hasPushRecipient, sendPush, validPushEndpoint } from "./push.js";
 import CallRecord from "../models/CallRecord.js";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 
 const app = express();
 const server = http.createServer(app);
@@ -80,6 +81,7 @@ const broadcastPresence = () => io.emit("getOnlineUsers", getOnlineUserIds());
    userId   -> callId  (either role; one call per user at a time)       */
 const activeCalls = new Map();
 const userCall = new Map();
+const CALL_RECONNECT_MS = 20000;
 
 const isBusy = (userId) => userCall.has(userId);
 
@@ -119,7 +121,12 @@ const registerCall = (callId, callerId, calleeId, callerSocket, incoming) => {
   }, 45000);
   timeout.unref();
   const startedAt = new Date();
-  const call = { caller: callerId, callee: calleeId, callerSocket, calleeSocket: null, incoming, timeout, startedAt };
+  const call = {
+    caller: callerId, callee: calleeId, callerSocket, calleeSocket: null, incoming, timeout, startedAt,
+    callerResumeToken: randomBytes(32).toString("hex"),
+    calleeResumeToken: randomBytes(32).toString("hex"),
+    reconnectTimers: {},
+  };
   call.saved = CallRecord.create({
     callId, caller: callerId, callee: calleeId, callType: incoming.callType, startedAt, outcome: "ringing",
   }).then(() => { historyChanged(call); return true; }).catch((error) => { historyError(call, error); return false; });
@@ -132,6 +139,7 @@ const clearCall = (callId, outcome = "failed") => {
   const call = activeCalls.get(callId);
   if (!call) return null;
   clearTimeout(call.timeout);
+  Object.values(call.reconnectTimers).forEach(clearTimeout);
   activeCalls.delete(callId);
   if (userCall.get(call.caller) === callId) userCall.delete(call.caller);
   if (userCall.get(call.callee) === callId) userCall.delete(call.callee);
@@ -145,6 +153,10 @@ const isCallParticipant = (callId, userId) => {
   const call = activeCalls.get(callId);
   return !!call && (call.caller === userId || call.callee === userId);
 };
+
+const validResumeToken = (token, expected) =>
+  typeof token === "string" && /^[0-9a-f]{64}$/.test(token) &&
+  timingSafeEqual(Buffer.from(token, "hex"), Buffer.from(expected, "hex"));
 
 const notifyIncomingCall = (call) => {
   const { incoming, callee } = call;
@@ -169,6 +181,10 @@ io.on("connection", (socket) => {
   // Room per user: every device of that user receives events addressed
   // to them (messages, typing, reactions, call signaling).
   socket.join(userId);
+
+  // A call that rang while this user's socket was down is shown as soon as they are back.
+  const pendingCall = activeCalls.get(userCall.get(userId));
+  if (pendingCall?.callee === userId && !pendingCall.calleeSocket) socket.emit("call:incoming", pendingCall.incoming);
 
   const cameOnline = addSocket(userId, socket.id);
   // Always send the current list to the socket that just connected…
@@ -259,6 +275,7 @@ io.on("connection", (socket) => {
       return socket.emit("call:error", { callId, message: "Could not save call history. Please try again." });
     }
     if (!activeCalls.has(callId)) return;
+    socket.emit("call:resume-token", { callId, token: activeCalls.get(callId).callerResumeToken });
     io.to(to).emit("call:incoming", incoming);
     notifyIncomingCall(activeCalls.get(callId));
   });
@@ -279,6 +296,7 @@ io.on("connection", (socket) => {
       return;
     }
     call.calleeSocket = socket.id;
+    socket.emit("call:resume-token", { callId, token: call.calleeResumeToken });
     call.acceptedAt = new Date();
     updateHistory(callId, call, { acceptedAt: call.acceptedAt });
     clearTimeout(call.timeout);
@@ -296,11 +314,13 @@ io.on("connection", (socket) => {
     socket.to(userId).emit("call:ended", { callId, from: userId, reason: "declined" });
   });
 
-  socket.on("call:end", ({ to, callId, reason } = {}) => {
+  socket.on("call:end", ({ to, callId, reason, token } = {}) => {
     if (!isValidId(to) || !isValidCallId(callId)) return;
     const call = activeCalls.get(callId);
     if (!call || !isCallParticipant(callId, userId)) return;
-    if (socket.id !== (call.caller === userId ? call.callerSocket : call.calleeSocket)) return;
+    const role = call.caller === userId ? "caller" : "callee";
+    const owner = call[`${role}Socket`];
+    if (socket.id !== owner && (owner || !call.connectedAt || !validResumeToken(token, call[`${role}ResumeToken`]))) return;
     const other = call.caller === userId ? call.callee : call.caller;
     if (other === to) {
       clearCall(callId, call.calleeSocket ? "failed" : reason === "timeout" ? "missed" : "cancelled");
@@ -322,6 +342,26 @@ io.on("connection", (socket) => {
     }
   });
 
+  socket.on("call:resume", ({ callId, token } = {}, acknowledge) => {
+    if (typeof acknowledge !== "function") return;
+    const call = isValidCallId(callId) && activeCalls.get(callId);
+    const role = call?.caller === userId ? "caller" : call?.callee === userId ? "callee" : null;
+    if (!role || !call.connectedAt || !validResumeToken(token, call[`${role}ResumeToken`])) {
+      return acknowledge({ ok: false });
+    }
+    const socketKey = `${role}Socket`;
+    if (call[socketKey] && call[socketKey] !== socket.id) return acknowledge({ ok: false });
+    if (call[socketKey] === socket.id) return acknowledge({ ok: true });
+    clearTimeout(call.reconnectTimers[role]);
+    delete call.reconnectTimers[role];
+    call[socketKey] = socket.id;
+    acknowledge({ ok: true });
+    if (call.callerSocket && call.calleeSocket) {
+      io.to(call.callerSocket).emit("call:resumed", { callId });
+      io.to(call.calleeSocket).emit("call:resumed", { callId });
+    }
+  });
+
   socket.on("call:signal", ({ to, callId, data } = {}) => {
     if (!isValidId(to) || !isValidCallId(callId) || !data || typeof data !== "object") return;
     // Only participants of a live call may exchange SDP/ICE for it.
@@ -335,7 +375,7 @@ io.on("connection", (socket) => {
   });
 
   /* ── disconnect ──────────────────────────────────────────────────── */
-  socket.on("disconnect", () => {
+  socket.on("disconnect", (reason) => {
     console.log("A user disconnected", socket.user.fullName);
 
     const wentOffline = removeSocket(userId, socket.id);
@@ -345,6 +385,21 @@ io.on("connection", (socket) => {
     const callId = userCall.get(userId);
     const call = activeCalls.get(callId);
     if (call && (socket.id === call.callerSocket || socket.id === call.calleeSocket)) {
+      if (call.connectedAt && reason !== "client namespace disconnect" && reason !== "server namespace disconnect") {
+        const role = call.caller === userId ? "caller" : "callee";
+        call[`${role}Socket`] = null;
+        const peerSocket = role === "caller" ? call.calleeSocket : call.callerSocket;
+        if (peerSocket) io.to(peerSocket).emit("call:reconnecting", { callId });
+        const timer = setTimeout(() => {
+          if (activeCalls.get(callId) !== call || call[`${role}Socket`]) return;
+          clearCall(callId, "failed");
+          io.to(call.caller).emit("call:ended", { callId, reason: "disconnected" });
+          io.to(call.callee).emit("call:ended", { callId, reason: "disconnected" });
+        }, CALL_RECONNECT_MS);
+        timer.unref();
+        call.reconnectTimers[role] = timer;
+        return;
+      }
       clearCall(callId, call.calleeSocket ? "failed" : "missed");
       const other = call.caller === userId ? call.callee : call.caller;
       io.to(other).emit("call:ended", { callId, from: userId, reason: "disconnected" });

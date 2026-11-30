@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import {
     PhoneIcon,
-    PhoneOffIcon,
     VideoIcon,
     MicIcon,
     MicOffIcon,
@@ -12,6 +12,8 @@ import {
     SwitchCameraIcon,
     MonitorUpIcon,
     ArrowLeftIcon,
+    MessageCircleIcon,
+    FlipHorizontalIcon,
 } from "lucide-react";
 import { useCallStore } from "../store/useCallStore";
 import { useChatStore } from "../store/useChatStore";
@@ -30,6 +32,7 @@ function CallModal() {
         micEnabled,
         cameraEnabled,
         connectionState,
+        signalingReconnecting,
         acceptCall,
         rejectCall,
         endCall,
@@ -42,6 +45,7 @@ function CallModal() {
         screenStream,
     } = useCallStore();
     const { endpoint: pushEndpoint, preferences } = usePushStore();
+    const navigate = useNavigate();
 
     const [minimized, setMinimized] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
@@ -50,13 +54,14 @@ function CallModal() {
     const [audioBlocked, setAudioBlocked] = useState(false);
     const [now, setNow] = useState(Date.now());
     const [showControls, setShowControls] = useState(true);
+    const [mirrorPreview, setMirrorPreview] = useState(false);
     const controlsTimeoutRef = useRef(null);
     const localVideoRef = useRef(null);
     const remoteVideoRef = useRef(null);
     const remoteAudioRef = useRef(null);
 
-    // Auto-hide controls after 3 seconds of inactivity in video calls
     const handleVideoTap = () => {
+        if (call?.status !== "active" || call.callType !== "video" || menuOpen) return;
         setShowControls(true);
         clearTimeout(controlsTimeoutRef.current);
         controlsTimeoutRef.current = setTimeout(() => {
@@ -127,16 +132,17 @@ function CallModal() {
     }, [call?.status, call?.peerName, call?.callType, pushEndpoint, preferences?.enabled, preferences?.privacy, preferences?.sound, preferences?.videoCalls, preferences?.voiceCalls]);
 
     useEffect(() => {
-        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); setAudioBlocked(false); setMainVideo("remote"); setShowControls(true); }
+        if (!call) { setMinimized(false); setMenuOpen(false); setAudioOutput(""); setAudioBlocked(false); setMainVideo("remote"); setShowControls(true); setMirrorPreview(false); }
     }, [call]);
 
     useEffect(() => {
-        return () => {
-            if (controlsTimeoutRef.current) {
-                clearTimeout(controlsTimeoutRef.current);
-            }
-        };
-    }, []);
+        clearTimeout(controlsTimeoutRef.current);
+        setShowControls(true);
+        if (call?.status === "active" && call.callType === "video" && !minimized && !menuOpen) {
+            controlsTimeoutRef.current = setTimeout(() => setShowControls(false), 3000);
+        }
+        return () => clearTimeout(controlsTimeoutRef.current);
+    }, [call?.callId, call?.status, call?.callType, minimized, menuOpen]);
 
     const enableAudio = async () => {
         try {
@@ -172,7 +178,7 @@ function CallModal() {
                 <span className="text-sm text-slate-100">Call with {call.peerName}</span>
                 {audioBlocked && <button onClick={enableAudio} className="text-amber-300 text-sm">Enable audio</button>}
                 <button onClick={() => setMinimized(false)} className="text-cyan-400 text-sm">Return to call</button>
-                <button onClick={endCall} className="text-red-400" title="Hang up"><PhoneOffIcon className="size-5" /></button>
+                <button onClick={endCall} className="text-red-400" aria-label="Hang up" title="Hang up"><PhoneIcon className="size-5 rotate-[135deg]" /></button>
             </div>
         );
     }
@@ -189,12 +195,14 @@ function CallModal() {
         ? `Incoming ${isVideoCall ? "video" : "voice"} call`
         : isOutgoingRing
             ? "Ringing…"
+            : signalingReconnecting || connectionState === "disconnected"
+                ? "Reconnecting…"
             : connectionState === "connected" || call.status === "active"
                 ? duration
                 : "Connecting…";
 
     return (
-        <div data-theme="dark" className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex flex-col items-center justify-between p-6 pt-safe pb-safe">
+        <div data-theme="dark" onClick={handleVideoTap} className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex flex-col items-center justify-between p-6 pt-safe pb-safe">
             {/* Video surfaces (active video call) */}
             {isActive && isVideoCall && (
                 <>
@@ -204,7 +212,7 @@ function CallModal() {
                         playsInline
                         muted
                         onClick={() => { setMainVideo("remote"); handleVideoTap(); }}
-                        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") setMainVideo("remote"); }}
+                        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setMainVideo("remote"); handleVideoTap(); } }}
                         role="button"
                         tabIndex={0}
                         aria-label="Show friend's video in main view"
@@ -224,6 +232,45 @@ function CallModal() {
                     <button onClick={() => { setMinimized(true); }} title="Minimize call" className="p-2 rounded-full bg-slate-800 text-white hover:bg-slate-700">
                         <ArrowLeftIcon className="size-5" />
                     </button>
+                </div>
+            )}
+            {isActive && (
+                <div className="absolute top-5 right-5 z-30">
+                    <button onClick={() => setMenuOpen((open) => !open)} title="More call options" aria-label="More call options" aria-expanded={menuOpen}
+                        className="rounded-full bg-slate-800 p-2 text-white hover:bg-slate-700">
+                        <MoreVerticalIcon className="size-5" />
+                    </button>
+                    {menuOpen && (
+                        <div className="absolute right-0 mt-2 w-52 rounded-xl border border-slate-700 bg-slate-800 p-2 text-sm text-white shadow-xl">
+                            <button onClick={() => {
+                                const chat = useChatStore.getState();
+                                if (chat.selectedUser?._id !== call.peerId) {
+                                    const peer = [...chat.allContacts, ...chat.chats].find((user) => user._id === call.peerId);
+                                    chat.setSelectedUser(peer || { _id: call.peerId, fullName: call.peerName, profilePic: call.peerPic });
+                                }
+                                setMenuOpen(false);
+                                setMinimized(true);
+                                navigate("/");
+                            }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-slate-700">
+                                <MessageCircleIcon className="size-4" />Open chat
+                            </button>
+                            {isVideoCall && (
+                                <>
+                                    <button onClick={() => { switchCamera(); setMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-slate-700">
+                                        <SwitchCameraIcon className="size-4" />Switch camera
+                                    </button>
+                                    <button onClick={() => setMirrorPreview((mirrored) => !mirrored)} aria-pressed={mirrorPreview}
+                                        className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-slate-700">
+                                        <FlipHorizontalIcon className="size-4" />{mirrorPreview ? "Use non-mirrored preview" : "Mirror my preview"}
+                                    </button>
+                                    <button onClick={() => { if (screenSharing) stopScreenShare(); else startScreenShare(); setMenuOpen(false); }}
+                                        className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-slate-700">
+                                        <MonitorUpIcon className="size-4" />{screenSharing ? "Stop screen sharing" : "Share screen"}
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -247,7 +294,7 @@ function CallModal() {
             {/* Local preview (video calls) */}
             {isVideoCall && localStream && (
                 <div onClick={() => { setMainVideo("local"); handleVideoTap(); }} role="button" tabIndex={0}
-                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") setMainVideo("local"); }}
+                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setMainVideo("local"); handleVideoTap(); } }}
                     aria-label="Show your video in main view"
                     className={isActive && mainVideo === "local"
                         ? "absolute inset-0 z-[1] bg-slate-950"
@@ -257,7 +304,7 @@ function CallModal() {
                         autoPlay
                         playsInline
                         muted
-                        className={`size-full ${isActive && mainVideo === "local" ? "object-contain" : "object-cover"} ${cameraEnabled || screenSharing ? "" : "opacity-30"}`}
+                        className={`size-full ${isActive && mainVideo === "local" ? "object-contain" : "object-cover"} ${cameraEnabled || screenSharing ? "" : "opacity-30"} ${mirrorPreview && !screenSharing ? "-scale-x-100" : ""}`}
                     />
                     {!cameraEnabled && !screenSharing && (
                         <div className="absolute inset-0 flex items-center justify-center">
@@ -268,7 +315,7 @@ function CallModal() {
             )}
 
             {/* Controls */}
-            <div className={`relative z-10 w-full max-w-md transition-all duration-300 ${isActive && isVideoCall && !showControls ? 'opacity-0 pointer-events-none' : 'opacity-100'}`} onClick={handleVideoTap}>
+            <div className={`relative z-10 w-full max-w-md transition-opacity duration-300 ${isActive && isVideoCall && !showControls ? 'invisible opacity-0 pointer-events-none' : 'opacity-100'}`}>
                 {isIncoming ? (
                     <div className="flex items-center justify-center gap-10">
                         <button
@@ -276,7 +323,7 @@ function CallModal() {
                             className="flex flex-col items-center gap-2 text-slate-200"
                         >
                             <span className="p-4 rounded-full bg-red-600 hover:bg-red-500 transition-colors">
-                                <PhoneOffIcon className="size-7" />
+                                <PhoneIcon className="size-7 rotate-[135deg]" />
                             </span>
                             <span className="text-xs">Decline</span>
                         </button>
@@ -323,22 +370,15 @@ function CallModal() {
                                         {cameraEnabled ? <VideoIcon className="size-6" /> : <VideoOffIcon className="size-6" />}
                                     </button>
                                 )}
-                                {isVideoCall && (
-                                    <button onClick={screenSharing ? stopScreenShare : startScreenShare}
-                                        title={screenSharing ? "Stop screen sharing" : "Share screen"}
-                                        aria-label={screenSharing ? "Stop screen sharing" : "Share screen"}
-                                        className={`p-4 rounded-full ${screenSharing ? "bg-cyan-600" : "bg-slate-700/80 hover:bg-slate-600"} text-slate-100`}>
-                                        <MonitorUpIcon className="size-6" />
-                                    </button>
-                                )}
                             </>
                         )}
                         <button
                             onClick={endCall}
                             title={isOutgoingRing ? "Cancel call" : "Hang up"}
+                            aria-label={isOutgoingRing ? "Cancel call" : "Hang up"}
                             className="p-4 rounded-full bg-red-600 hover:bg-red-500 transition-colors text-white"
                         >
-                            <PhoneOffIcon className="size-7" />
+                            <PhoneIcon className="size-7 rotate-[135deg]" />
                         </button>
                     </div>
                 )}

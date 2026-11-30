@@ -55,15 +55,19 @@ test("accepted calls use one device and ignore other devices' signaling", async 
     io.close();
   });
   await Promise.all(sockets.map((socket) => nextEvent(socket, "connect")));
-  const [caller, receiver, otherDevice] = sockets;
+  let [caller, receiver, otherDevice] = sockets;
 
   const incoming = [nextEvent(receiver, "call:incoming"), nextEvent(otherDevice, "call:incoming")];
+  const callerTokenEvent = nextEvent(caller, "call:resume-token");
   caller.emit("call:invite", { to: bob, callId, callType: "video" });
+  const callerToken = (await callerTokenEvent).token;
   await Promise.all(incoming);
 
   const accepted = nextEvent(caller, "call:accepted");
   const dismissed = nextEvent(otherDevice, "call:answered-elsewhere");
+  const receiverTokenEvent = nextEvent(receiver, "call:resume-token");
   receiver.emit("call:accept", { to: alice, callId });
+  const receiverToken = (await receiverTokenEvent).token;
   await Promise.all([accepted, dismissed]);
 
   let leakedSignals = 0;
@@ -84,9 +88,66 @@ test("accepted calls use one device and ignore other devices' signaling", async 
 
   caller.emit("call:connected", { callId });
   await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(await otherDevice.timeout(3000).emitWithAck("call:resume", { callId, token: receiverToken }), { ok: false });
+  const reconnecting = nextEvent(receiver, "call:reconnecting");
+  caller.io.engine.close();
+  await reconnecting;
+  assert.deepEqual(await otherDevice.timeout(3000).emitWithAck("call:resume", { callId, token: callerToken }), { ok: false });
+  const reconnected = connect(url, {
+    extraHeaders: { Cookie: `jwt=${jwt.sign({ userId: alice }, process.env.JWT_SECRET)}` },
+    forceNew: true,
+    reconnection: false,
+  });
+  sockets.push(reconnected);
+  await nextEvent(reconnected, "connect");
+  assert.deepEqual(await reconnected.timeout(3000).emitWithAck("call:resume", { callId, token: "0".repeat(64) }), { ok: false });
+  const resumedCaller = nextEvent(reconnected, "call:resumed");
+  const resumedReceiver = nextEvent(receiver, "call:resumed");
+  assert.deepEqual(await reconnected.timeout(3000).emitWithAck("call:resume", { callId, token: callerToken }), { ok: true });
+  await Promise.all([resumedCaller, resumedReceiver]);
+  caller = reconnected;
+  const afterReconnect = nextEvent(receiver, "call:signal");
+  caller.emit("call:signal", { to: bob, callId, data: { candidate: "after-reconnect" } });
+  assert.equal((await afterReconnect).data.candidate, "after-reconnect");
+
+  const secondDrop = nextEvent(receiver, "call:reconnecting");
+  caller.io.engine.close();
+  await secondDrop;
+  receiver.io.engine.close();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const callerAgain = connect(url, {
+    extraHeaders: { Cookie: `jwt=${jwt.sign({ userId: alice }, process.env.JWT_SECRET)}` },
+    forceNew: true, reconnection: false,
+  });
+  const receiverAgain = connect(url, {
+    extraHeaders: { Cookie: `jwt=${jwt.sign({ userId: bob }, process.env.JWT_SECRET)}` },
+    forceNew: true, reconnection: false,
+  });
+  sockets.push(callerAgain, receiverAgain);
+  await Promise.all([nextEvent(callerAgain, "connect"), nextEvent(receiverAgain, "connect")]);
+  assert.deepEqual(await callerAgain.timeout(3000).emitWithAck("call:resume", { callId, token: callerToken }), { ok: true });
+  assert.deepEqual(await callerAgain.timeout(3000).emitWithAck("call:resume", { callId, token: callerToken }), { ok: true });
+  const bothResumed = [nextEvent(callerAgain, "call:resumed"), nextEvent(receiverAgain, "call:resumed")];
+  assert.deepEqual(await receiverAgain.timeout(3000).emitWithAck("call:resume", { callId, token: receiverToken }), { ok: true });
+  await Promise.all(bothResumed);
+  caller = callerAgain;
+  receiver = receiverAgain;
+
+  const lastDrop = nextEvent(receiver, "call:reconnecting");
+  caller.io.engine.close();
+  await lastDrop;
+  const hungUpOffline = connect(url, {
+    extraHeaders: { Cookie: `jwt=${jwt.sign({ userId: alice }, process.env.JWT_SECRET)}` },
+    forceNew: true, reconnection: false,
+  });
+  sockets.push(hungUpOffline);
+  await nextEvent(hungUpOffline, "connect");
+  hungUpOffline.emit("call:end", { to: bob, callId, reason: "hangup", token: "0".repeat(64) });
+  assert.deepEqual(await hungUpOffline.timeout(3000).emitWithAck("call:resume", { callId, token: "0".repeat(64) }), { ok: false });
   const ended = nextEvent(receiver, "call:ended");
-  caller.emit("call:end", { to: bob, callId, reason: "hangup" });
+  hungUpOffline.emit("call:end", { to: bob, callId, reason: "hangup", token: callerToken });
   assert.equal((await ended).reason, "hangup");
+  caller = hungUpOffline;
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(history.get(callId).outcome, "completed");
   assert.ok(history.get(callId).connectedAt);
@@ -147,7 +208,9 @@ test("accepted calls use one device and ignore other devices' signaling", async 
     reconnection: false,
   });
   sockets.push(reopened);
+  const ringingOnReturn = nextEvent(reopened, "call:incoming");
   await nextEvent(reopened, "connect");
+  assert.equal((await ringingOnReturn).callId, offlineCall);
   const pending = await reopened.timeout(3000).emitWithAck("call:pending", { callId: offlineCall });
   assert.equal(pending.from, alice);
   assert.equal(pending.callType, "audio");
